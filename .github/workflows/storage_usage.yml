@@ -1,0 +1,53 @@
+name: storage-usage
+run-name: storage-usage (measure each storage target, flag the ones almost full)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * *'
+permissions:
+  contents: write
+jobs:
+  usage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      OBJ_ENDPOINT: ${{ secrets.OBJ_ENDPOINT }}
+      OBJ_BUCKET: ${{ secrets.OBJ_BUCKET }}
+      OBJ_KEY_ID: ${{ secrets.OBJ_KEY_ID }}
+      OBJ_SECRET: ${{ secrets.OBJ_SECRET }}
+      OBJ_CAP_GB: ${{ secrets.OBJ_CAP_GB }}
+      GH_CAP_GB: ${{ secrets.GH_CAP_GB }}
+    steps:
+      - name: measure and publish status
+        shell: bash
+        run: |
+          set -u
+          REPO="${{ github.repository }}"
+          GHCAP="${GH_CAP_GB:-50}"; S3CAP="${OBJ_CAP_GB:-10}"
+          st='{}'
+          # كل رقم بالبايت. الحد الأدنى للامتلاء: 90% من السقف
+          add() { # key used capGB
+            local cap=$(( $3 * 1073741824 ))
+            st="$(printf '%s' "$st" | jq --arg k "$1" --argjson u "$2" --argjson c "$cap" '.[$k] = {used:$u, cap:$c, full: ($u * 100 >= $c * 90)}')"
+          }
+          sum_repo() { # repo token
+            GH_TOKEN="$2" gh api --paginate "repos/$1/releases?per_page=100" --jq '.[].assets[].size' 2>/dev/null | awk '{s+=$1} END {printf "%d", s}'
+          }
+          add "gh:$REPO" "$(sum_repo "$REPO" "$GH_TOKEN")" "$GHCAP"
+          if [ -n "${MIRROR_REPOS:-}" ]; then
+            while IFS='=' read -r mr mt; do
+              if [ -z "$mr" ] || [ -z "$mt" ]; then continue; fi
+              add "gh:$mr" "$(sum_repo "$mr" "$mt")" "$GHCAP"
+            done <<< "$MIRROR_REPOS"
+          fi
+          if [ -n "${OBJ_BUCKET:-}" ] && [ -n "${OBJ_ENDPOINT:-}" ] && [ -n "${OBJ_KEY_ID:-}" ] && [ -n "${OBJ_SECRET:-}" ]; then
+            u="$(AWS_ACCESS_KEY_ID="$OBJ_KEY_ID" AWS_SECRET_ACCESS_KEY="$OBJ_SECRET" AWS_DEFAULT_REGION=auto aws s3 ls "s3://$OBJ_BUCKET/" --recursive --summarize --endpoint-url "$OBJ_ENDPOINT" 2>/dev/null | awk '/Total Size/ {print $3}')"
+            add "s3" "${u:-0}" "$S3CAP"
+          fi
+          out="$(jq -n --argjson t "$st" --arg at "$(date -u +%FT%TZ)" '{at:$at, targets:$t, allFull: (($t|to_entries|length) > 0 and ($t|to_entries|all(.value.full)))}')"
+          echo "$out" > storage-status.json
+          jq . storage-status.json
+          gh release view status -R "$REPO" >/dev/null 2>&1 || gh release create status -R "$REPO" -t status -n "storage status" >/dev/null 2>&1
+          gh release upload status storage-status.json -R "$REPO" --clobber

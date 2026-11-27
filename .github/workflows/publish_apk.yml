@@ -1,0 +1,36 @@
+name: publish-apk
+run-name: publish-apk (copy the app to the latest-app release on all your repos)
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: direct https link to the signed filmko apk
+        required: true
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      APK_URL: ${{ inputs.url }}
+    steps:
+      - name: download and publish
+        shell: bash
+        run: |
+          set -eu
+          case "$APK_URL" in https://*) ;; *) echo "https links only"; exit 1 ;; esac
+          curl -fL --retry 3 --max-time 1200 -o filmko.apk "$APK_URL"
+          unzip -l filmko.apk | grep -q AndroidManifest.xml || { echo "not an apk"; exit 1; }
+          pub() {
+            local repo="$1" tag="app-latest"
+            gh release view "$tag" -R "$repo" >/dev/null 2>&1 || gh release create "$tag" -R "$repo" -t "Filmko latest" -n "latest app"
+            gh release upload "$tag" filmko.apk -R "$repo" --clobber
+          }
+          pub "${{ github.repository }}"
+          while IFS='=' read -r mr mt; do
+            if [ -z "$mr" ] || [ -z "$mt" ]; then continue; fi
+            ( export GH_TOKEN="$mt"; pub "$mr" ) || echo "mirror $mr failed"
+          done <<< "${MIRROR_REPOS:-}"

@@ -1,0 +1,109 @@
+name: mirror-sync
+run-name: mirror-sync (copy old encrypted videos to the mirrors)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 0'
+
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      OBJ_ENDPOINT: ${{ secrets.OBJ_ENDPOINT }}
+      OBJ_BUCKET: ${{ secrets.OBJ_BUCKET }}
+      OBJ_KEY_ID: ${{ secrets.OBJ_KEY_ID }}
+      OBJ_SECRET: ${{ secrets.OBJ_SECRET }}
+      OBJ_PUBLIC_BASE: ${{ secrets.OBJ_PUBLIC_BASE }}
+      CUSTOM_ENDPOINTS: ${{ secrets.CUSTOM_ENDPOINTS }}
+    steps:
+      - name: Copy encrypted videos to the owner's mirrors
+        run: |
+          set -u
+          # حالة التخزين (من storage_usage.yml): الهدف الممتلئ تقريبًا بيتخطى في الرفع الجديد، والباقي بيكمل
+          gh release download status -R "${GITHUB_REPOSITORY}" -p storage-status.json -O /tmp/st.json --clobber >/dev/null 2>&1 || echo '{}' > /tmp/st.json
+          isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
+          REPO="${{ github.repository }}"
+          # المرحلة 1 (ترميم): أي ملف مشفّر موجود على مرآة وناقص من الأساسي بيرجع للأساسي. بعدها المرحلة 2 بتوزّعه على الباقي (مرآة لمرآة)
+          if [ -n "${MIRROR_REPOS:-}" ]; then
+            while IFS='=' read -r mr mt; do
+              if [ -z "$mr" ] || [ -z "$mt" ]; then continue; fi
+              mtags="$(GH_TOKEN="$mt" gh release list -R "$mr" --limit 1000 --json tagName -q '.[].tagName' 2>/dev/null | grep '^v-' || true)"
+              for tag in $mtags; do
+                pnames="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name' 2>/dev/null || true)"
+                mnames="$(GH_TOKEN="$mt" gh release view "$tag" -R "$mr" --json assets -q '.assets[].name' 2>/dev/null || true)"
+                for nm in $mnames; do
+                  case "$nm" in *.flk) ;; *) continue ;; esac
+                  if printf '%s\n' "$pnames" | grep -qx "$nm"; then continue; fi
+                  rm -rf h && mkdir h
+                  GH_TOKEN="$mt" gh release download "$tag" -R "$mr" -p "$nm" -D h >/dev/null 2>&1 || continue
+                  gh release view "$tag" -R "$REPO" >/dev/null 2>&1 || gh release create "$tag" -R "$REPO" -t "$tag" -n "restored from a mirror" >/dev/null 2>&1
+                  gh release upload "$tag" "h/$nm" -R "$REPO" --clobber >/dev/null 2>&1 && echo "restored $nm to primary"
+                done
+              done
+            done <<< "$MIRROR_REPOS"
+          fi
+          # ترميم من المخزن (S3/R2/B2) للأساسي: أي ملف مشفّر موجود هناك وناقص من الأساسي بيرجع للأساسي (وبعدها المرحلة 2 توزعه على الباقي)
+          if [ -n "${OBJ_BUCKET:-}" ] && [ -n "${OBJ_ENDPOINT:-}" ] && [ -n "${OBJ_KEY_ID:-}" ] && [ -n "${OBJ_SECRET:-}" ]; then
+            export AWS_ACCESS_KEY_ID="$OBJ_KEY_ID" AWS_SECRET_ACCESS_KEY="$OBJ_SECRET" AWS_DEFAULT_REGION=auto
+            aws s3 ls "s3://$OBJ_BUCKET/flk/" --endpoint-url "$OBJ_ENDPOINT" 2>/dev/null | awk '{print $4}' | grep '\.flk$' > s3list.txt || true
+            while read -r nm; do
+              [ -n "$nm" ] || continue
+              n="${nm%.flk}"; id="${n%%-*}"; tag="v-$id"
+              printf '%s' "$id" | grep -Eq '^[a-z0-9]+$' || continue
+              pnames="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name' 2>/dev/null || true)"
+              if printf '%s\n' "$pnames" | grep -qx "$nm"; then continue; fi
+              rm -rf h && mkdir h
+              aws s3 cp "s3://$OBJ_BUCKET/flk/$nm" "h/$nm" --endpoint-url "$OBJ_ENDPOINT" >/dev/null 2>&1 || continue
+              gh release view "$tag" -R "$REPO" >/dev/null 2>&1 || gh release create "$tag" -R "$REPO" -t "$tag" -n "restored from storage" >/dev/null 2>&1
+              gh release upload "$tag" "h/$nm" -R "$REPO" --clobber >/dev/null 2>&1 && echo "restored $nm from storage"
+            done < s3list.txt
+          fi
+          tags="$(gh release list -R "$REPO" --limit 1000 --json tagName -q '.[].tagName' | grep '^v-' || true)"
+          for tag in $tags; do
+            id="${tag#v-}"
+            rm -rf w && mkdir w && cd w
+            if ! gh release download "$tag" -R "$REPO" -p '*.flk' -p '*.mirrors.json' >/dev/null 2>&1; then cd ..; continue; fi
+            [ -f "$id.mirrors.json" ] || echo '{}' > "$id.mirrors.json"
+            for f in ./*.flk; do
+              [ -e "$f" ] || continue
+              n="$(basename "$f" .flk)"
+              urls=()
+              if [ -n "${MIRROR_REPOS:-}" ]; then
+                while IFS='=' read -r mr mt; do
+                  if [ -z "$mr" ] || [ -z "$mt" ]; then continue; fi
+                  if isfull "gh:$mr"; then echo "skip $mr (almost full)"; continue; fi
+                  if ( export GH_TOKEN="$mt"
+                       gh release view "$tag" -R "$mr" >/dev/null 2>&1 || gh release create "$tag" -R "$mr" -t "$tag" -n "mirror" >/dev/null 2>&1
+                       gh release view "$tag" -R "$mr" --json assets -q '.assets[].name' 2>/dev/null | grep -qx "$n.flk" && exit 0
+                       gh release upload "$tag" "$f" -R "$mr" --clobber >/dev/null 2>&1 ); then
+                    urls+=("https://github.com/$mr/releases/download/$tag/$n.flk")
+                  fi
+                done <<< "$MIRROR_REPOS"
+              fi
+              if [ -n "${OBJ_BUCKET:-}" ] && [ -n "${OBJ_ENDPOINT:-}" ] && [ -n "${OBJ_KEY_ID:-}" ] && [ -n "${OBJ_SECRET:-}" ] && [ -n "${OBJ_PUBLIC_BASE:-}" ] && ! isfull s3; then
+                if AWS_ACCESS_KEY_ID="$OBJ_KEY_ID" AWS_SECRET_ACCESS_KEY="$OBJ_SECRET" AWS_DEFAULT_REGION=auto aws s3 ls "s3://$OBJ_BUCKET/flk/$n.flk" --endpoint-url "$OBJ_ENDPOINT" 2>/dev/null | grep -q "$n.flk" || AWS_ACCESS_KEY_ID="$OBJ_KEY_ID" AWS_SECRET_ACCESS_KEY="$OBJ_SECRET" AWS_DEFAULT_REGION=auto aws s3 cp "$f" "s3://$OBJ_BUCKET/flk/$n.flk" --endpoint-url "$OBJ_ENDPOINT" >/dev/null 2>&1; then
+                  urls+=("${OBJ_PUBLIC_BASE%/}/flk/$n.flk")
+                fi
+              fi
+              if [ -n "${CUSTOM_ENDPOINTS:-}" ]; then
+                while IFS='|' read -r cb ca cp; do
+                  if [ -z "$cb" ] || [ -z "$cp" ]; then continue; fi
+                  case "$ca" in *:*) AUTH=(-u "$ca");; "") AUTH=();; *) AUTH=(-H "Authorization: Bearer $ca");; esac
+                  if curl -sfI --max-time 30 "${cp%/}/$n.flk" >/dev/null 2>&1 || curl -sf --max-time 3000 "${AUTH[@]}" -T "$f" "${cb%/}/$n.flk" >/dev/null 2>&1; then
+                    urls+=("${cp%/}/$n.flk")
+                  fi
+                done <<< "$CUSTOM_ENDPOINTS"
+              fi
+              if [ "${#urls[@]}" -gt 0 ]; then
+                arr="$(printf '%s\n' "${urls[@]}" | jq -R . | jq -s .)"
+                jq --arg k "$n" --argjson v "$arr" '.[$k] = ((.[$k] // []) + $v | unique)' "$id.mirrors.json" > t.json && mv t.json "$id.mirrors.json"
+              fi
+            done
+            gh release upload "$tag" "$id.mirrors.json" -R "$REPO" --clobber >/dev/null 2>&1 || true
+            cd ..
+          done

@@ -1,0 +1,207 @@
+# filmko-wf: 67
+name: fetch
+run-name: fetch ${{ inputs.id }}
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: video link (direct file, page, .torrent or magnet)
+        required: true
+      id:
+        description: video id
+        required: true
+      name:
+        description: title
+        required: false
+permissions:
+  contents: write
+concurrency:
+  group: fetch-${{ inputs.id }}
+  cancel-in-progress: false
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      GH_TOKEN: ${{ github.token }}
+      URL: ${{ inputs.url }}
+      VID: ${{ inputs.id }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      OBJ_ENDPOINT: ${{ secrets.OBJ_ENDPOINT }}
+      OBJ_BUCKET: ${{ secrets.OBJ_BUCKET }}
+      OBJ_KEY_ID: ${{ secrets.OBJ_KEY_ID }}
+      OBJ_SECRET: ${{ secrets.OBJ_SECRET }}
+      OBJ_PUBLIC_BASE: ${{ secrets.OBJ_PUBLIC_BASE }}
+      CUSTOM_ENDPOINTS: ${{ secrets.CUSTOM_ENDPOINTS }}
+      PIXELDRAIN_KEY: ${{ secrets.PIXELDRAIN_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: download and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          # حالة التخزين (من storage_usage.yml): الهدف الممتلئ تقريبًا بيتخطى في الرفع الجديد، والباقي بيكمل
+          gh release download status -R "${GITHUB_REPOSITORY}" -p storage-status.json -O /tmp/st.json --clobber >/dev/null 2>&1 || echo '{}' > /tmp/st.json
+          isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
+          printf '%s' "$VID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
+          TAG="v-$VID"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "already published"; exit 0; fi
+          mkdir -p work
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq ffmpeg aria2 >/dev/null
+          SRC="work/src.bin"
+          vh() { ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$1" 2>/dev/null | head -n1 | tr -d '\r' || true; }
+
+          # 1) تورنت / magnet: ننزّل بـ aria2 ونختار أكبر ملف فيديو
+          get_torrent() {
+            local t="$1"
+            local TR="udp://tracker.opentrackr.org:1337/announce,udp://open.stealth.si:80/announce,udp://tracker.torrent.eu.org:451/announce,udp://exodus.desync.com:6969/announce"
+            mkdir -p work/dl
+            timeout 12000 aria2c --seed-time=0 --bt-tracker="$TR" --bt-stop-timeout=900 --file-allocation=none \
+              --max-connection-per-server=8 --summary-interval=60 -d work/dl "$t" || true
+            local best
+            best="$(find work/dl -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.avi' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.ts' -o -iname '*.m4v' \) -printf '%s %p\n' | sort -rn | head -n1 | cut -d' ' -f2- || true)"
+            [ -n "$best" ] || return 1
+            mv "$best" "$SRC"
+          }
+
+          # 2) رابط مباشر لملف، وإلا نجرّب yt-dlp على الصفحة
+          get_http() {
+            curl -fL --retry 3 --retry-delay 5 --max-time 20000 -o "$SRC" "$URL" || true
+            if [ -s "$SRC" ] && [ -n "$(vh "$SRC")" ]; then return 0; fi
+            echo "not a direct video file, trying page extraction (yt-dlp)"
+            rm -f "$SRC"
+            pip install -q --user yt-dlp
+            "$HOME/.local/bin/yt-dlp" --no-playlist -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$URL" || return 1
+            mv work/page.* "$SRC"
+          }
+
+          case "$URL" in
+            magnet:*) get_torrent "$URL" || { echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
+            http://*.torrent|https://*.torrent|http://*.torrent\?*|https://*.torrent\?*)
+              curl -fL --retry 3 -o work/in.torrent "$URL" || { echo "cannot fetch .torrent"; exit 1; }
+              get_torrent work/in.torrent || { echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
+            http://*|https://*) get_http || { echo "cannot get a video from this link"; exit 1; } ;;
+            *) echo "unsupported link"; exit 1 ;;
+          esac
+          [ -s "$SRC" ] || { echo "empty download"; exit 1; }
+          rm -rf work/dl
+          H="$(vh "$SRC")"
+          case "$H" in ''|*[!0-9]*) echo "not a video file"; exit 1 ;; esac
+          W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" 2>/dev/null | head -n1 | tr -d '\r' || true)"
+          case "$W" in ''|*[!0-9]*) W=0 ;; esac
+          echo "source size: ${W}x${H}"
+          # الجودة بتتحسب بالعرض أو الارتفاع (أيهما يحقق المستوى): الأفلام السينمائية عرضها 1920 وارتفاعها أقل من 1080
+          # فكانت بتطلع 360 و720 بس. الجودات: 360 / 480 / 720 / 1080 / 4K
+          QS=""
+          for pair in 144:256 240:426 360:640 480:854 720:1280 1080:1920 1440:2560 2160:3840; do
+            q="${pair%%:*}"; w="${pair##*:}"
+            if [ "$H" -ge "$q" ] || [ "$W" -ge $((w - 64)) ]; then QS="$QS $q"; fi
+          done
+          if [ -z "$QS" ]; then QS="$H"; fi
+          echo "qualities:$QS"
+          # فلتر التصغير: للأفلام العريضة بالعرض (يحافظ على النسبة)، وللفيديو الطولي بالارتفاع
+          sf() {
+            local q="$1" w=0
+            case "$q" in 144) w=256 ;; 240) w=426 ;; 360) w=640 ;; 480) w=854 ;; 720) w=1280 ;; 1080) w=1920 ;; 1440) w=2560 ;; 2160) w=3840 ;; esac
+            if [ "$w" -gt 0 ] && [ "$W" -ge "$H" ]; then
+              if [ "$W" -le "$w" ]; then echo "scale=-2:-2"; else echo "scale=$w:-2"; fi
+            else
+              if [ "$H" -le "$q" ]; then echo "scale=-2:-2"; else echo "scale=-2:$q"; fi
+            fi
+          }
+          for q in $QS; do
+            out="work/$VID-$q.mp4"
+            if [ "$q" = "2160" ]; then
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -c:v copy -c:a aac -b:a 160k -movflags +faststart "$out" \
+                || ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+                || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
+            else
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+                || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
+            fi
+            S="$(stat -c %s "$out")"
+            if [ "$S" -gt 2000000000 ]; then
+              # أكبر من حد GitHub (2GB للملف): نعيد الترميز بمعدل بت محسوب عشان يدخل تحت الحد بدل ما نخسر الجودة
+              DUR="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC" | head -n1 | cut -d. -f1)"
+              DUR="${DUR:-0}"
+              if [ "$DUR" -gt 0 ]; then
+                BR=$(( (1850000000 * 8 / DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000
+                echo "$q is $S bytes: re-encoding at ${BR} bps to fit 2GB"
+                ffmpeg -nostdin -loglevel error -y -i "$SRC" -vf "$(sf "$q")" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out"
+              fi
+              S="$(stat -c %s "$out")"
+              if [ "$S" -gt 2147483648 ]; then echo "$q still larger than 2GB, skipped"; rm -f "$out"; fi
+            fi
+          done
+          rm -f work/src.bin
+          ls work/*.mp4 >/dev/null 2>&1 || { echo "no output produced"; exit 1; }
+          if [ -f "$GITHUB_WORKSPACE/flk-pub.pem" ]; then
+            # التشفير مفعّل: نشفّر ونرفع المرايا هنا قبل إنشاء الإصدار، فالنسخة العادية عمرها ما بتتنشر على GitHub
+            ID="$VID"
+            cd work
+          shopt -s nullglob
+          files=( *.mp4 )
+          if [ "${#files[@]}" -eq 0 ]; then echo "no files to encrypt"; exit 1; fi
+
+          K="$(openssl rand -hex 32)"
+          echo "::add-mask::$K"
+          hm() { python3 -c 'import hmac,hashlib,sys; print(hmac.new(bytes.fromhex(sys.argv[1]), sys.argv[2].encode(), hashlib.sha256).hexdigest())' "$K" "$1"; }
+
+          for f in "${files[@]}"; do
+            n="${f%.mp4}"
+            fk="$(hm "k|$n")"
+            iv="$(hm "i|$n" | cut -c1-32)"
+            openssl enc -aes-256-ctr -K "$fk" -iv "$iv" -in "$f" -out "$n.flk"
+            # تحقق كامل قبل أي مسح: الملف المشفّر لازم يتفك لنفس الأصل بالظبط
+            openssl enc -d -aes-256-ctr -K "$fk" -iv "$iv" -in "$n.flk" | cmp -s - "$f" || { echo "verify failed for $n"; exit 1; }
+            rm -f "$f"
+          done
+
+          printf '%s' "$K" | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' \
+            | openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/flk-pub.pem" \
+                -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 \
+            | base64 -w0 > "$ID.key"
+
+
+          # ---- مرايا: نفس الملفات المشفرة على أماكن تانية (فشل أي مرآة لا يوقف العملية) ----
+          echo '{}' > "$ID.mirrors.json"
+          for f in ./*.flk; do
+            n="$(basename "$f" .flk)"
+            urls=()
+            if [ -n "${MIRROR_REPOS:-}" ]; then
+              while IFS='=' read -r mr mt; do
+                if [ -z "$mr" ] || [ -z "$mt" ]; then continue; fi
+                if isfull "gh:$mr"; then echo "skip $mr (almost full)"; continue; fi
+                if ( export GH_TOKEN="$mt"
+                     gh release view "$TAG" -R "$mr" >/dev/null 2>&1 || gh release create "$TAG" -R "$mr" -t "$TAG" -n "mirror" >/dev/null 2>&1
+                     gh release upload "$TAG" "$f" -R "$mr" --clobber >/dev/null 2>&1 ); then
+                  urls+=("https://github.com/$mr/releases/download/$TAG/$n.flk")
+                fi
+              done <<< "$MIRROR_REPOS"
+            fi
+            if [ -n "${OBJ_BUCKET:-}" ] && [ -n "${OBJ_ENDPOINT:-}" ] && [ -n "${OBJ_KEY_ID:-}" ] && [ -n "${OBJ_SECRET:-}" ] && [ -n "${OBJ_PUBLIC_BASE:-}" ] && ! isfull s3; then
+              if AWS_ACCESS_KEY_ID="$OBJ_KEY_ID" AWS_SECRET_ACCESS_KEY="$OBJ_SECRET" AWS_DEFAULT_REGION=auto aws s3 cp "$f" "s3://$OBJ_BUCKET/flk/$n.flk" --endpoint-url "$OBJ_ENDPOINT" >/dev/null 2>&1; then
+                urls+=("${OBJ_PUBLIC_BASE%/}/flk/$n.flk")
+              fi
+            fi
+            if [ -n "${CUSTOM_ENDPOINTS:-}" ]; then
+              while IFS='|' read -r cb ca cp; do
+                if [ -z "$cb" ] || [ -z "$cp" ]; then continue; fi
+                case "$ca" in *:*) AUTH=(-u "$ca");; "") AUTH=();; *) AUTH=(-H "Authorization: Bearer $ca");; esac
+                if curl -sf --max-time 3000 "${AUTH[@]}" -T "$f" "${cb%/}/$n.flk" >/dev/null 2>&1; then
+                  urls+=("${cp%/}/$n.flk")
+                fi
+              done <<< "$CUSTOM_ENDPOINTS"
+            fi
+            if [ "${#urls[@]}" -gt 0 ]; then
+              arr="$(printf '%s\n' "${urls[@]}" | jq -R . | jq -s .)"
+              jq --arg k "$n" --argjson v "$arr" '.[$k]=$v' "$ID.mirrors.json" > t.json && mv t.json "$ID.mirrors.json"
+            fi
+          done
+
+            gh release create "$TAG" ./*.flk "./$ID.key" "./$ID.mirrors.json" --title "$VID" --notes "filmko video"
+          else
+            echo "encryption key (flk-pub.pem) is missing: refusing to publish a plain video. Enable encryption in the app first."
+            exit 1
+          fi

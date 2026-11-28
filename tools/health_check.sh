@@ -30,9 +30,9 @@ fspatch() { curl -sf -X PATCH "$FS/$1" -H "Authorization: Bearer $TOKEN" -H 'Con
 
 # ---- id list ----
 if [ -n "${ID:-}" ]; then ids="$ID"; else
-  ids="$(gh release download moved -R "$REPO" -p moved.txt -O - --clobber 2>/dev/null || true)"
+  ids="$(gh release download moved -R "$REPO" -p moved.txt -O - --clobber 2>/dev/null | grep -v '^#' || true)"
 fi
-[ -n "$ids" ] || { echo "no moved ids"; ids=""; }
+[ -n "$ids" ] || { echo "no moved ids (registry empty) - nothing to check"; ids=""; }
 
 declare -A prov_cred prov_base prov_status prov_copies
 while IFS='|' read -r p pn pc pb; do

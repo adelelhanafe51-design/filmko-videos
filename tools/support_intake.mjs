@@ -56,7 +56,7 @@ const links = (text.match(LINK_RE) || []).map((u) => u.replace(/[),.،؛]+$/, ''
 const beforeLink = text.split(LINK_RE)[0] || '';
 const yearM = beforeLink.match(/\b(19|20)\d{2}\b/);
 const wantYear = yearM ? yearM[0] : '';
-const hint = beforeLink.replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim();
+const hint = beforeLink.replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\bs\s*\d{1,2}\s*[ex]\s*\d{1,3}\b/gi, ' ').replace(/(?:الموسم|موسم|season|الحلقة|حلقة|episode|ep)\s*\d{1,3}/gi, ' ').replace(/\s+/g, ' ').trim();
 
 // season/episode hints per link: "S01E05", "موسم 2 حلقة 5", "الحلقة 5", "ep 5" on the same line before the link
 function hintFor(line) {
@@ -66,9 +66,18 @@ function hintFor(line) {
   const s = line.match(/(?:الموسم|موسم|season)\s*(\d{1,2})/i);
   return { s: s ? +s[1] : 0, e: e ? +e[1] : 0 };
 }
+// strict filename patterns only (S01E05, E05, EP05, Episode 5, 1x05); avoids false hits on codec/quality words
+function fileHint(u) {
+  let f = ''; try { f = decodeURIComponent(new URL(u).pathname.split('/').pop() || ''); } catch { f = ''; }
+  const a = f.match(/(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?![0-9])/i) || f.match(/(?:^|[^0-9])(\d{1,2})x(\d{2,3})(?![0-9])/i);
+  if (a) return { s: +a[1], e: +a[2] };
+  const e = f.match(/(?:^|[^a-z0-9])(?:ep(?:isode)?|e)[ ._-]?(\d{1,3})(?![0-9a-z])/i);
+  return { s: 0, e: e ? +e[1] : 0 };
+}
 const linkHints = links.map((u) => {
   const line = text.split(/\r?\n/).find((l) => l.includes(u)) || '';
-  return hintFor(line.split(u)[0]);
+  const t = hintFor(line.split(u)[0]), f = fileHint(u);
+  return { s: t.s || f.s, e: t.e || f.e };   // text next to the link wins, then the file name
 });
 const globalSeason = (() => { const m = beforeLink.match(/(?:الموسم|موسم|season)\s*(\d{1,2})/i); return m ? +m[1] : 0; })();
 

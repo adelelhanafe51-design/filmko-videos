@@ -30,14 +30,23 @@ pjstatus() { # stage state [reason] [reasonAr]
   local id="${ID:-$VID}"
   _pjs_token || { echo "pjstatus: auth failed (ignored)"; return 0; }
   local at; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  local fields
-  fields="$(jq -n --arg s "$stage" --arg st "$state" --arg r "$reason" --arg ra "$reasonAr" --arg at "$at" '{
+  local fields mask
+  fields="$(jq -n --arg s "$stage" --arg st "$state" --arg r "$reason" --arg ra "$reasonAr" --arg at "$at" --arg j "${JOB_ID:-}" '{
     stage:{stringValue:$s}, state:{stringValue:$st}, reason:{stringValue:$r},
-    reasonAr:{stringValue:$ra}, at:{timestampValue:$at}}')"
+    reasonAr:{stringValue:$ra}, at:{timestampValue:$at}}
+    + (if $j != "" then {jobId:{stringValue:$j}} else {} end)')"
+  mask='updateMask.fieldPaths=stage&updateMask.fieldPaths=state&updateMask.fieldPaths=reason&updateMask.fieldPaths=reasonAr&updateMask.fieldPaths=at'
+  [ -n "${JOB_ID:-}" ] && mask="$mask&updateMask.fieldPaths=jobId"
   curl -sf -X PATCH \
-    "https://firestore.googleapis.com/v1/projects/$PJS_PROJECT/databases/(default)/documents/pjstatus/$id" \
+    "https://firestore.googleapis.com/v1/projects/$PJS_PROJECT/databases/(default)/documents/pjstatus/$id?$mask" \
     -H "Authorization: Bearer $_PJS_TOK" -H 'Content-Type: application/json' \
     -d "{\"fields\":$fields}" >/dev/null 2>&1 \
-    && echo "pjstatus: $stage/$state${reason:+ ($reason)}" || echo "pjstatus: write failed (ignored)"
+    && echo "pjstatus: $stage/$state${reason:+ ($reason)}" || { echo "pjstatus: write failed (ignored)"; return 0; }
+  # terminal states: update the queue job + chat (needs tools/job_done.mjs; skipped when absent)
+  if { [ "$stage" = done ] && [ "$state" = ok ]; } || [ "$state" = failed ]; then
+    if [ -f "$GITHUB_WORKSPACE/tools/job_done.mjs" ]; then
+      FIREBASE_SA="$FIREBASE_SA" node "$GITHUB_WORKSPACE/tools/job_done.mjs" "$id" >/dev/null 2>&1 || true
+    fi
+  fi
   return 0
 }

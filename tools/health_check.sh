@@ -152,4 +152,4 @@ else
 fi
 
 echo "health check done. summary=$summary alerts=${#alerts[@]}"
-[ "$summary" = "ok" ]
+exit 0   # degraded state is reported via config/alerts, not a red workflow

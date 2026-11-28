@@ -124,16 +124,26 @@ fspatch() { # path jsonfields
   curl -sf -X PATCH "$FS/$1" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$2" >/dev/null
 }
 
-# titles doc: the title id is the video id's title; pilot writes to the title doc named by TITLE_ID (defaults to ID)
-TITLE_ID="${TITLE_ID:-$ID}"
-mask="updateMask.fieldPaths=published&updateMask.fieldPaths=quality&updateMask.fieldPaths=main"
-set -- 
-jqargs=(--arg ql "$(qlabel "$maxq")" --arg main "${play[$maxq]}")
-jqprog='{published:{booleanValue:true}, quality:{stringValue:$ql}, main:{stringValue:$main}}'
-if [ -n "${NAME:-}" ]; then
-  jqargs+=(--arg nm "$NAME")
-  jqprog="$jqprog + {\"name\":{stringValue:\$nm}}"
-  mask="$mask&updateMask.fieldPaths=name"
+# target doc: titles/$TITLE_ID for movies, or a full DOC_PATH for series episodes
+# (e.g. titles/<titleId>/episodes/s01e003 - then only quality + play/dl links are written)
+if [ -n "${DOC_PATH:-}" ]; then
+  printf '%s' "$DOC_PATH" | grep -Eq '^titles/[a-zA-Z0-9]+/episodes/[a-zA-Z0-9]+$'     || { echo "ABORT: bad doc_path '$DOC_PATH' - GitHub release untouched"; exit 1; }
+  TARGET_DOC="$DOC_PATH"
+  mask="updateMask.fieldPaths=quality"
+  jqargs=(--arg ql "$(qlabel "$maxq")")
+  jqprog='{quality:{stringValue:$ql}}'
+else
+  TITLE_ID="${TITLE_ID:-$ID}"
+  TARGET_DOC="titles/$TITLE_ID"
+  mask="updateMask.fieldPaths=published&updateMask.fieldPaths=quality&updateMask.fieldPaths=main"
+  set --
+  jqargs=(--arg ql "$(qlabel "$maxq")" --arg main "${play[$maxq]}")
+  jqprog='{published:{booleanValue:true}, quality:{stringValue:$ql}, main:{stringValue:$main}}'
+  if [ -n "${NAME:-}" ]; then
+    jqargs+=(--arg nm "$NAME")
+    jqprog="$jqprog + {\"name\":{stringValue:\$nm}}"
+    mask="$mask&updateMask.fieldPaths=name"
+  fi
 fi
 for q in $(printf '%s\n' "${!play[@]}" | sort -n); do
   fk="$(fkey "$q")"
@@ -142,7 +152,7 @@ for q in $(printf '%s\n' "${!play[@]}" | sort -n); do
   mask="$mask&updateMask.fieldPaths=play$fk&updateMask.fieldPaths=dl$fk"
 done
 fields="$(jq -n "${jqargs[@]}" "$jqprog")"
-fspatch "titles/$TITLE_ID?$mask" "{\"fields\":$fields}"
+fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"
 
 # vkeys doc: the app needs the RAW 32-byte AES key as base64 in k (not the wrapped blob).
 # Keep an existing valid k; otherwise unwrap $ID.key with the secrets/enc RSA-3072
@@ -179,7 +189,7 @@ echo "vkeys/$ID verified: k decodes to 32 bytes"
 mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: (.value | map({stringValue: .}))}}}) | from_entries)}' mirrors_merged.json)"
 fspatch "vmirrors/$ID" "$mfields"
 
-echo "Firestore updated: titles/$TITLE_ID vkeys/$ID vmirrors/$ID"
+echo "Firestore updated: $TARGET_DOC vkeys/$ID vmirrors/$ID"
 
 # ---- delete from GitHub ONLY now (primary + every mirror repo) ----
 for f in "${flks[@]}" "$ID.key" "$ID.mirrors.json"; do

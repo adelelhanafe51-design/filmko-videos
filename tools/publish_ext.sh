@@ -9,12 +9,12 @@ ID="${ID:?video id required}"          # e.g. mwznov84f5z
 REPO="${REPO:?owner/repo required}"    # filmko-videos repo
 TAG="v-$ID"
 MIN_COPIES="${MIN_COPIES:-2}"
-# EXT_TARGETS: one per line: name|endpoint|bucket|keyid|secret|public_base
+# EXT_TARGETS: one per line: provider|name|credential|base (gitlab|pixeldrain|hf)
 # FIREBASE_SA: service account JSON (main project). FIREBASE_PROJECT overrides project id.
 # DRY_RUN=1: do everything except Firestore writes and GitHub deletion.
 
 printf '%s' "$ID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
-command -v gh >/dev/null && command -v aws >/dev/null && command -v jq >/dev/null \
+command -v gh >/dev/null && command -v jq >/dev/null \
   && command -v openssl >/dev/null && command -v python3 >/dev/null || { echo "missing tools"; exit 1; }
 
 rm -rf work && mkdir work && cd work
@@ -33,25 +33,52 @@ echo "files: ${flks[*]}"
 declare -A sha
 for f in "${flks[@]}"; do sha["$f"]="$(sha256sum "$f" | cut -d' ' -f1)"; done
 
+# ---- provider adapters: upload one file, print its public URL on stdout ----
+# EXT_TARGETS lines: provider|name|credential|base
+#   gitlab    | <PAT>        | https://gitlab.com/api/v4/projects/<pid>/packages/generic
+#   pixeldrain| <api key>    | https://pixeldrain.com/api
+#   hf        | <write token>| <owner>/<dataset-repo>   (public dataset, encrypted blobs only)
+upload_one() { # provider cred base file
+  local prov="$1" cred="$2" base="$3" f="$4" resp fid
+  case "$prov" in
+    gitlab)
+      curl -sf -X PUT -H "PRIVATE-TOKEN: $cred" -H 'Content-Type: application/octet-stream' \
+        --data-binary "@$f" "$base/filmko/$ID/$f" >/dev/null || return 1
+      printf '%s\n' "$base/filmko/$ID/$f" ;;
+    pixeldrain)
+      resp="$(curl -sf -u ":$cred" -F "file=@$f" "$base/file")" || return 1
+      fid="$(printf '%s' "$resp" | jq -r .id)"; [ -n "$fid" ] && [ "$fid" != null ] || return 1
+      printf '%s\n' "$base/file/$fid" ;;
+    hf)
+      python3 - "$cred" "$base" "$f" <<'PY' || return 1
+import sys
+from huggingface_hub import HfApi
+tok, repo, path = sys.argv[1], sys.argv[2], sys.argv[3]
+HfApi(token=tok).upload_file(path_or_fileobj=path, path_in_repo=path.split("/")[-1],
+                             repo_id=repo, repo_type="dataset")
+PY
+      printf '%s\n' "https://huggingface.co/datasets/$base/resolve/main/$(basename "$f")" ;;
+    *) echo "unknown provider $prov" >&2; return 1 ;;
+  esac
+}
+
 # ---- upload + verify per target ----
 verified_targets=()
 declare -A target_urls   # target -> space separated urls
-while IFS='|' read -r tname tend tbuk tkey tsec tpub; do
-  [ -n "${tname:-}" ] && [ -n "${tend:-}" ] && [ -n "${tbuk:-}" ] || continue
-  echo "== target $tname =="
+while IFS='|' read -r tprov tname tcred tbase; do
+  [ -n "${tprov:-}" ] && [ -n "${tcred:-}" ] && [ -n "${tbase:-}" ] || continue
+  echo "== target $tname ($tprov) =="
   ok=1; urls=()
   for f in "${flks[@]}"; do
-    if ! AWS_ACCESS_KEY_ID="$tkey" AWS_SECRET_ACCESS_KEY="$tsec" AWS_DEFAULT_REGION=auto \
-         aws s3 cp "$f" "s3://$tbuk/flk/$f" --endpoint-url "$tend" --only-show-errors; then
+    if ! url="$(upload_one "$tprov" "$tcred" "$tbase" "$f")"; then
       echo "  upload failed: $f"; ok=0; break
     fi
+    urls+=("$url")
   done
   if [ "$ok" = 1 ]; then
-    for f in "${flks[@]}"; do
-      url="${tpub%/}/flk/$f"
-      got="$(curl -sfL --max-time 600 "$url" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: $url"; ok=0; break; }
-      if [ "$got" != "${sha[$f]}" ]; then echo "  HASH MISMATCH: $url"; ok=0; break; fi
-      urls+=("$url")
+    for i in "${!flks[@]}"; do
+      got="$(curl -sfL --max-time 900 "${urls[$i]}" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: ${urls[$i]}"; ok=0; break; }
+      if [ "$got" != "${sha[${flks[$i]}]}" ]; then echo "  HASH MISMATCH: ${urls[$i]}"; ok=0; break; fi
     done
   fi
   if [ "$ok" = 1 ]; then

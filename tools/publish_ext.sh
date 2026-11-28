@@ -33,34 +33,7 @@ echo "files: ${flks[*]}"
 declare -A sha
 for f in "${flks[@]}"; do sha["$f"]="$(sha256sum "$f" | cut -d' ' -f1)"; done
 
-# ---- provider adapters: upload one file, print its public URL on stdout ----
-# EXT_TARGETS lines: provider|name|credential|base
-#   gitlab    | <PAT>        | https://gitlab.com/api/v4/projects/<pid>/packages/generic
-#   pixeldrain| <api key>    | https://pixeldrain.com/api
-#   hf        | <write token>| <owner>/<dataset-repo>   (public dataset, encrypted blobs only)
-upload_one() { # provider cred base file
-  local prov="$1" cred="$2" base="$3" f="$4" resp fid
-  case "$prov" in
-    gitlab)
-      curl -sf -X PUT -H "PRIVATE-TOKEN: $cred" -H 'Content-Type: application/octet-stream' \
-        --data-binary "@$f" "$base/filmko/$ID/$f" >/dev/null || return 1
-      printf '%s\n' "$base/filmko/$ID/$f" ;;
-    pixeldrain)
-      resp="$(curl -sf -u ":$cred" -F "file=@$f" "$base/file")" || return 1
-      fid="$(printf '%s' "$resp" | jq -r .id)"; [ -n "$fid" ] && [ "$fid" != null ] || return 1
-      printf '%s\n' "$base/file/$fid" ;;
-    hf)
-      python3 - "$cred" "$base" "$f" <<'PY' || return 1
-import sys
-from huggingface_hub import HfApi
-tok, repo, path = sys.argv[1], sys.argv[2], sys.argv[3]
-HfApi(token=tok).upload_file(path_or_fileobj=path, path_in_repo=path.split("/")[-1],
-                             repo_id=repo, repo_type="dataset")
-PY
-      printf '%s\n' "https://huggingface.co/datasets/$base/resolve/main/$(basename "$f")" ;;
-    *) echo "unknown provider $prov" >&2; return 1 ;;
-  esac
-}
+. "$(dirname "$0")/ext_lib.sh"
 
 # ---- upload + verify per target ----
 verified_targets=()

@@ -171,6 +171,8 @@ if (!attached) {
   if (year) tFields.year = sv(year);
   if (rdFull && rdFull.slice(0, 4) === year) tFields.rd = sv(rdFull);
   if (card.poster) tFields.poster = sv(card.poster);
+  // القصة دايمًا بالعربي من TMDb (لو مفيش نص عربي بنسيبها فاضية)
+  try { const ar = await tmdb(card.type === 'tv' ? `/tv/${tmdbId}` : `/movie/${tmdbId}`, { language: 'ar' }); if (ar.overview) tFields.story = sv(ar.overview); } catch { /* optional */ }
   await fs.patchDoc(`titles/${titleId}`, tFields);
   console.log(`title doc titles/${titleId} written (rd=${rdFull || 'none'})`);
 } else console.log(`attached to existing titles/${titleId}`);

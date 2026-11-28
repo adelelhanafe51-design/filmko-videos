@@ -67,19 +67,21 @@ jobs:
 
           # 2) رابط مباشر لملف، وإلا نجرّب yt-dlp على الصفحة
           get_http() {
-            curl -fL --retry 3 --retry-delay 5 --max-time 20000 -o "$SRC" "$URL" || true
+            curl -fL --retry 3 --retry-delay 5 --max-time 20000 -o "$SRC" "$URL" \
+              || { echo "verified TLS failed - fallback: skip certificate verification (user-approved)"; curl -fkL --retry 3 --retry-delay 5 --max-time 20000 -o "$SRC" "$URL"; } || true
             if [ -s "$SRC" ] && [ -n "$(vh "$SRC")" ]; then return 0; fi
             echo "not a direct video file, trying page extraction (yt-dlp)"
             rm -f "$SRC"
             pip install -q --user yt-dlp
-            "$HOME/.local/bin/yt-dlp" --no-playlist -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$URL" || return 1
+            "$HOME/.local/bin/yt-dlp" --no-playlist -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$URL" \
+              || { echo "yt-dlp fallback: skip certificate verification (user-approved)"; "$HOME/.local/bin/yt-dlp" --no-check-certificate --no-playlist -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$URL"; } || return 1
             mv work/page.* "$SRC"
           }
 
           case "$URL" in
             magnet:*) get_torrent "$URL" || { echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
             http://*.torrent|https://*.torrent|http://*.torrent\?*|https://*.torrent\?*)
-              curl -fL --retry 3 -o work/in.torrent "$URL" || { echo "cannot fetch .torrent"; exit 1; }
+              curl -fL --retry 3 -o work/in.torrent "$URL" || curl -fkL --retry 3 -o work/in.torrent "$URL" || { echo "cannot fetch .torrent"; exit 1; }
               get_torrent work/in.torrent || { echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
             http://*|https://*) get_http || { echo "cannot get a video from this link"; exit 1; } ;;
             *) echo "unsupported link"; exit 1 ;;

@@ -26,7 +26,7 @@ async function postChat(text) {
   const id = newId('m');
   await fs.createDoc('adminsupport/main/msgs', id, {
     from: sv('assistant'), at: iv(Date.now()),
-    _c: sv(sealEnc(process.env.SEAL_KEY, id, { from: 'assistant', text, diag: '', att: [], confirm: '' })),
+    _c: sv(sealEnc(process.env.SEAL_KEY, id, { from: 'assistant', text, diag: false, att: [], confirm: '' })),
   }).catch(() => {});
 }
 

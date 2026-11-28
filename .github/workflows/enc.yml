@@ -31,6 +31,7 @@ jobs:
       OBJ_PUBLIC_BASE: ${{ secrets.OBJ_PUBLIC_BASE }}
       CUSTOM_ENDPOINTS: ${{ secrets.CUSTOM_ENDPOINTS }}
       PIXELDRAIN_KEY: ${{ secrets.PIXELDRAIN_KEY }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
     steps:
       - uses: actions/checkout@v5
       - name: encrypt release assets (AES-256-CTR) and remove the plain files
@@ -43,6 +44,8 @@ jobs:
           ID="${IN_ID:-}"
           if [ -z "$ID" ]; then ID="${TITLE#fetch }"; fi
           if ! printf '%s' "$ID" | grep -Eq '^[a-z0-9]+$'; then echo "skip: not a filmko id"; exit 0; fi
+          . "$GITHUB_WORKSPACE/tools/pjstatus.sh"
+          pjstatus enc running
           TAG="v-$ID"
           if ! gh release view "$TAG" >/dev/null 2>&1; then echo "skip: no release $TAG"; exit 0; fi
           if gh release view "$TAG" --json assets -q '.assets[].name' | grep -qx "$ID.key"; then echo "already encrypted"; exit 0; fi
@@ -64,7 +67,7 @@ jobs:
             iv="$(hm "i|$n" | cut -c1-32)"
             openssl enc -aes-256-ctr -K "$fk" -iv "$iv" -in "$f" -out "$n.flk"
             # تحقق كامل قبل أي مسح: الملف المشفّر لازم يتفك لنفس الأصل بالظبط
-            openssl enc -d -aes-256-ctr -K "$fk" -iv "$iv" -in "$n.flk" | cmp -s - "$f" || { echo "verify failed for $n"; exit 1; }
+            openssl enc -d -aes-256-ctr -K "$fk" -iv "$iv" -in "$n.flk" | cmp -s - "$f" || { pjstatus enc failed encode_failed "حصلت مشكلة أثناء تشفير الفيديو"; echo "verify failed for $n"; exit 1; }
             rm -f "$f"
           done
 
@@ -116,4 +119,5 @@ jobs:
           gh release view "$TAG" --json assets -q '.assets[].name' \
             | { grep -E "^${ID}(-[0-9]+)?\.mp4$" || true; } \
             | while read -r a; do gh release delete-asset "$TAG" "$a" -y; done
+          pjstatus enc ok
           echo "done: $ID encrypted"

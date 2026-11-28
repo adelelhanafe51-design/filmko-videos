@@ -98,10 +98,12 @@ fi
 # ---- build per-quality link maps (primary = first verified target, mirrors = rest) ----
 primary="${verified_targets[0]}"
 read -ra purls <<< "${target_urls[$primary]}"
+# titles doc keeps the GitHub-shaped /releases/download/ links as the app's identity keys
+# (dead after cleanup; real copies live in vmirrors/{id}).
 declare -A play
 for i in "${!flks[@]}"; do
   n="$(basename "${flks[$i]}" .flk)"; q="${n##*-}"
-  play["$q"]="${purls[$i]}"
+  play["$q"]="https://github.com/$REPO/releases/download/$TAG/${flks[$i]}"
 done
 # merge mirror urls into mirrors json (urls[i] always pairs with flks[i] - never derive the key from the URL)
 cp "$ID.mirrors.json" mirrors_merged.json 2>/dev/null || echo '{}' > mirrors_merged.json
@@ -192,7 +194,7 @@ if [ -n "${MIRROR_REPOS:-}" ]; then
   done <<< "$MIRROR_REPOS"
 fi
 # registry so mirror-sync never resurrects this id into GitHub
-gh release view moved -R "$REPO" >/dev/null 2>&1 || gh release create moved -R "$REPO" -t moved -n "ids moved to external storage" >/dev/null 2>&1 || true
+gh release view moved -R "$REPO" >/dev/null 2>&1 || gh release create moved -R "$REPO" -t moved -n "ids moved to external storage" --prerelease >/dev/null 2>&1 || true
 gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/null 2>&1 || touch moved.txt
 grep -qx "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
 gh release upload moved moved.txt -R "$REPO" --clobber

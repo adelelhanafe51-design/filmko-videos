@@ -1,4 +1,4 @@
-# filmko-wf: 70
+# filmko-wf: 71
 name: fetch
 run-name: fetch ${{ inputs.id }}
 on:
@@ -65,7 +65,10 @@ jobs:
           ID="$VID"
           . tools/pjstatus.sh
           if [ -z "$URL" ] && [ -n "$JOB_ID" ]; then
-            URL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { pjstatus fetch failed link_dead "مش قادر أقرا اللينك من المهام"; exit 1; }
+            QL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { pjstatus fetch failed link_dead "مش قادر أقرا اللينك من المهام"; exit 1; }
+            URL="$(printf '%s\n' "$QL" | sed -n 1p)"
+            DOC_PATH="$(printf '%s\n' "$QL" | sed -n 2p)"
+            export DOC_PATH
           fi
           [ -n "$URL" ] || { pjstatus fetch failed link_dead "مفيش لينك"; echo "no url"; exit 1; }
           pjstatus fetch running

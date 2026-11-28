@@ -1,12 +1,18 @@
-# filmko-wf: 69
+# filmko-wf: 70
 name: fetch
 run-name: fetch ${{ inputs.id }}
 on:
   workflow_dispatch:
     inputs:
       url:
-        description: video link (direct file, page, .torrent or magnet)
-        required: true
+        description: video link (direct file, page, .torrent or magnet); empty when job_id is given
+        required: false
+      job_id:
+        description: pqueue job id - resolve the link from the sealed queue (optional)
+        required: false
+      item_id:
+        description: item id inside the pqueue job (optional, defaults to id)
+        required: false
       id:
         description: video id
         required: true
@@ -32,6 +38,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       URL: ${{ inputs.url }}
       VID: ${{ inputs.id }}
+      JOB_ID: ${{ inputs.job_id }}
+      ITEM_ID: ${{ inputs.item_id }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
       SOURCES: ${{ inputs.sources }}
       REFERER: ${{ inputs.referer }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
@@ -55,6 +64,10 @@ jobs:
           printf '%s' "$VID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
           ID="$VID"
           . tools/pjstatus.sh
+          if [ -z "$URL" ] && [ -n "$JOB_ID" ]; then
+            URL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { pjstatus fetch failed link_dead "مش قادر أقرا اللينك من المهام"; exit 1; }
+          fi
+          [ -n "$URL" ] || { pjstatus fetch failed link_dead "مفيش لينك"; echo "no url"; exit 1; }
           pjstatus fetch running
           TAG="v-$VID"
           if gh release view "$TAG" >/dev/null 2>&1; then echo "already published"; exit 0; fi

@@ -76,7 +76,7 @@ for id in $ids; do
         [ "${prov_status[$pn]}" = "ok" ] || continue
         if [ -z "${alive[$pn]:-}" ]; then
           echo "re-replicating $key -> $pn"
-          tmp="/tmp/hc_$fname"
+          mkdir -p /tmp/hc_dl; tmp="/tmp/hc_dl/$fname"
           if curl -sfL --max-time 900 -o "$tmp" "${survivors[0]}"; then
             if newurl="$(upload_one "$pn" "${prov_cred[$pn]}" "${prov_base[$pn]}" "$tmp")"; then
               doc="$(printf '%s' "$doc" | jq --arg k "$key" --arg v "$newurl" '.fields[$k].arrayValue.values += [{stringValue:$v}]')"

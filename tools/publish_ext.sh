@@ -131,6 +131,10 @@ fspatch() { # path jsonfields
 
 # target doc: titles/$TITLE_ID for movies, or a full DOC_PATH for series episodes
 # (e.g. titles/<titleId>/episodes/s01e003 - then only quality + play/dl links are written)
+# queue mode: DOC_PATH comes from the pjstatus doc written by fetch
+if [ -z "${DOC_PATH:-}" ]; then
+  DOC_PATH="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/pjstatus/$ID" | jq -r '.fields.docPath.stringValue // empty' 2>/dev/null || true)"
+fi
 if [ -n "${DOC_PATH:-}" ]; then
   printf '%s' "$DOC_PATH" | grep -Eq '^titles/[a-zA-Z0-9]+/episodes/[a-zA-Z0-9]+$'     || { echo "ABORT: bad doc_path '$DOC_PATH' - GitHub release untouched"; exit 1; }
   TARGET_DOC="$DOC_PATH"

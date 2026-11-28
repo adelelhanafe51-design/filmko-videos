@@ -5,8 +5,8 @@ import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from 
 
 const KIND = process.argv[2];
 const MSG_ID = process.argv[3];
-if (!['match', 'confirm'].includes(KIND) || !MSG_ID) {
-  console.error('usage: node support_intake.mjs match|confirm <msg_id>');
+if (!['match', 'confirm', 'status'].includes(KIND) || !MSG_ID) {
+  console.error('usage: node support_intake.mjs match|confirm|status <msg_id>');
   process.exit(1);
 }
 
@@ -36,6 +36,24 @@ if (!msg || strField(msg, 'from') !== 'admin') {
 }
 const inner = sealDec(SEAL, MSG_ID, strField(msg, '_c'));
 const text = String(inner.text || '');
+
+// ---- kind=status: instant server answer for status questions (no agent involved) ----
+if (KIND === 'status') {
+  if (!/(حالة|فين|وصل|خلص|لسه|تم\b|status|progress)/i.test(text) || /https?:\/\//i.test(text)) { console.log('status: not a status question'); process.exit(0); }
+  const jobs = await fs.listDocs('pqueue', 100).catch(() => []);
+  const lines = [];
+  for (const j of jobs) {
+    const st = strField(j, 'state'); const title = strField(j, 'title') || '؟';
+    const ids = (j.fields?.items?.arrayValue?.values || []).map((v) => strField({ fields: v.mapValue.fields }, 'id'));
+    let stage = '';
+    for (const id of ids) { const p = await fs.getDoc(`pjstatus/${id}`).catch(() => null); if (p) { stage = strField(p, 'stage') || stage; } }
+    const stAr = { queued: 'في الانتظار', running: 'شغال' + (stage ? ' (مرحلة ' + ({ fetch: 'التحميل', enc: 'التشفير', publish_ext: 'النشر', done: 'الأخيرة' }[stage] || stage) + ')' : ''), failed: 'وقف بخطأ', done: 'خلص ✅' }[st] || st;
+    lines.push(`• ${title}: ${stAr}${ids.length > 1 ? ' (' + ids.length + ' عنصر)' : ''}`);
+  }
+  await postMsg('assistant', { text: lines.length ? 'حالة المهام دلوقتي:\n' + lines.join('\n') : 'مفيش مهام شغالة دلوقتي.' });
+  console.log('status: answered');
+  process.exit(0);
+}
 
 // ---- TMDb (key from Firestore secrets/tmdb; plain REST, no AI) ----
 const tmdbDoc = await fs.getDoc('secrets/tmdb');
@@ -77,7 +95,9 @@ function fileHint(u) {
 const linkHints = links.map((u) => {
   const line = text.split(/\r?\n/).find((l) => l.includes(u)) || '';
   const t = hintFor(line.split(u)[0]), f = fileHint(u);
-  return { s: t.s || f.s, e: t.e || f.e };   // text next to the link wins, then the file name
+  const conflict = (t.e && f.e && t.e !== f.e) || (t.s && f.s && t.s !== f.s);
+  const note = conflict ? `اللينك اسمه فيه S${String(f.s || t.s || 1).padStart(2, '0')}E${String(f.e).padStart(2, '0')} وانت كاتب S${String(t.s || f.s || 1).padStart(2, '0')}E${String(t.e).padStart(2, '0')}، خدت اللي كتبته` : '';
+  return { s: t.s || f.s, e: t.e || f.e, n: note };   // text next to the link wins, then the file name
 });
 const globalSeason = (() => { const m = beforeLink.match(/(?:الموسم|موسم|season)\s*(\d{1,2})/i); return m ? +m[1] : 0; })();
 
@@ -107,7 +127,7 @@ if (KIND === 'match') {
       if (short && short !== hint) hits = await search(short);
     }
     if (hits.length) {
-      card = { cid: newId('c'), ...pick(hits[0]), alts: hits.slice(1, 3).map(pick), links: links.map((u, i) => ({ s: linkHints[i].s || globalSeason, e: linkHints[i].e, u })) };
+      card = { cid: newId('c'), ...pick(hits[0]), alts: hits.slice(1, 3).map(pick), links: links.map((u, i) => ({ s: linkHints[i].s || globalSeason, e: linkHints[i].e, u, n: linkHints[i].n })) };
     }
   }
   if (card) {
@@ -163,6 +183,25 @@ if (type === 'series') {
   if (hit) { titleId = docId(hit); attached = true; }
 }
 if (!titleId) titleId = newId('t');
+
+// series stage 1: compute the mapping and ask for a second tap; nothing is created or queued yet
+if (type === 'series' && (card.links || []).length && !card.stage) {
+  const eps1 = attached ? await fs.listDocs(`titles/${titleId}/episodes`, 300).catch(() => []) : [];
+  const mx = {};
+  for (const d of eps1) { const m = docId(d).match(/^s(\d+)e(\d+)$/i); if (m) mx[+m[1]] = Math.max(mx[+m[1]] || 0, +m[2]); }
+  const defS = (card.links || []).map((l) => l.s || 0).find((x) => x) || (Object.keys(mx).length ? Math.max(...Object.keys(mx).map(Number)) : 1);
+  let cs = 0, ce = 0; const plan = [];
+  for (const l of card.links) { const S = l.s || defS; let E = l.e || 0; if (!E) E = (S === cs && ce ? ce : (mx[S] || 0)) + 1; cs = S; ce = E; mx[S] = Math.max(mx[S] || 0, E); plan.push({ ...l, s: S, e: E }); }
+  const cid2 = 'z' + cid;
+  if (!msgs.some((d) => { try { return sealDec(SEAL, docId(d), strField(d, '_c')).card?.cid === cid2; } catch { return false; } })) {
+    const lines = plan.map((l, i) => `${i + 1}) S${String(l.s).padStart(2, '0')}E${String(l.e).padStart(2, '0')}  ←  ${(() => { try { return decodeURIComponent(new URL(l.u).pathname.split('/').pop() || '').slice(0, 40); } catch { return 'لينك'; } })()}${l.n ? '\n   ⚠ ' + l.n : ''}`);
+    const card2 = { ...card, cid: cid2, stage: 2, alts: [], links: plan };
+    await postMsg('assistant', { text: `«${tname}» ${attached ? '(هتتضاف على المسلسل الموجود)' : '(مسلسل جديد)'}\nدي الحلقات اللي فهمتها، اتأكد وأكّد:\n` + lines.join('\n'), card: card2 });
+  }
+  console.log(`series stage1: mapping card ${cid2}, ${plan.length} link(s)`);
+  await setIdle();
+  process.exit(0);
+}
 
 if (!attached) {
   const tFields = {

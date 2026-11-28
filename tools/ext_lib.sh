@@ -20,7 +20,7 @@ upload_one() { # provider cred base file -> prints public url
         --data-binary "@$f" "$base/filmko/$ID/$(basename "$f")" >/dev/null || return 1
       printf '%s\n' "$base/filmko/$ID/$(basename "$f")" ;;
     pixeldrain)
-      resp="$(curl -sf -u ":$cred" -F "file=@$(basename "$f")" "$base/file")" || return 1
+      resp="$(curl -sf -u ":$cred" -F "file=@$f" "$base/file")" || return 1
       fid="$(printf '%s' "$resp" | jq -r .id)"; [ -n "$fid" ] && [ "$fid" != null ] || return 1
       printf '%s\n' "$base/file/$fid" ;;
     hf)

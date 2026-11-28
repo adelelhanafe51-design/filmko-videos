@@ -9,6 +9,9 @@ on:
       title_id:
         description: Firestore title doc id (defaults to the video id)
         required: false
+      doc_path:
+        description: full Firestore doc path to patch instead of titles/<title_id> (series episode, e.g. titles/<titleId>/episodes/s01e003); writes only quality + play/dl links
+        required: false
       name:
         description: title name to write into the app (optional)
         required: false
@@ -32,6 +35,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       ID: ${{ inputs.id }}
       TITLE_ID: ${{ inputs.title_id }}
+      DOC_PATH: ${{ inputs.doc_path }}
       DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
       MIN_COPIES: ${{ inputs.min_copies }}
       REPO: ${{ github.repository }}

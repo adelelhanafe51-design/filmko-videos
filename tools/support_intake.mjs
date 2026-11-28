@@ -87,7 +87,7 @@ if (KIND === 'match') {
     const pick = (r) => ({
       tmdbId: r.id,
       type: r.media_type === 'tv' ? 'tv' : 'movie',
-      title: r.title || r.name,
+      title: r.original_language === 'ar' ? (r.original_title || r.original_name || r.title || r.name) : (r.title || r.name),   // الأفلام العربي بعنوانها الأصلي
       year: String(r.release_date || r.first_air_date || '').slice(0, 4),
       poster: r.poster_path ? `https://image.tmdb.org/t/p/w500${r.poster_path}` : '',
       rd: String(r.release_date || r.first_air_date || '').slice(0, 10),
@@ -153,7 +153,7 @@ const type = ctype === 'tv' || card.type === 'tv' ? 'series' : 'movie';
 const det = await tmdb(card.type === 'tv' ? `/tv/${tmdbId}` : `/movie/${tmdbId}`, {});
 const rdFull = String(det.release_date || det.first_air_date || card.rd || '').slice(0, 10);
 const year = String(det.release_date || det.first_air_date || '').slice(0, 4) || card.year || '';
-const tname = det.title || det.name || card.title;
+const tname = det.original_language === 'ar' ? (det.original_title || det.original_name || det.title || det.name || card.title) : (det.title || det.name || card.title);
 
 // series: attach to an existing title with the same TMDb id (never create a duplicate)
 let titleId = '', attached = false;

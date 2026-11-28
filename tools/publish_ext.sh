@@ -33,7 +33,7 @@ echo "files: ${flks[*]}"
 declare -A sha
 for f in "${flks[@]}"; do sha["$f"]="$(sha256sum "$f" | cut -d' ' -f1)"; done
 
-. "$(dirname "$0")/ext_lib.sh"
+. "$(cd "$(dirname "$0")" && pwd)/ext_lib.sh"
 
 # ---- upload + verify per target ----
 verified_targets=()

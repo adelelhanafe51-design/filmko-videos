@@ -206,7 +206,26 @@ if [ -n "${MIRROR_REPOS:-}" ]; then
 fi
 # registry so mirror-sync never resurrects this id into GitHub
 gh release view moved -R "$REPO" >/dev/null 2>&1 || gh release create moved -R "$REPO" -t moved -n "ids moved to external storage" --prerelease >/dev/null 2>&1 || true
-gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/null 2>&1 || touch moved.txt
-grep -qx "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
-gh release upload moved moved.txt -R "$REPO" --clobber
+for i in 1 2 3; do
+  gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/null 2>&1 && break
+  sleep 3
+done
+if [ ! -f moved.txt ]; then
+  echo "WARN: moved registry unreadable - $ID NOT recorded; record it manually"
+else
+  grep -qx "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
+  # union-merge: a concurrent publish for another id must not lose entries
+  for i in 1 2 3; do
+    gh release upload moved moved.txt -R "$REPO" --clobber
+    gh release download moved -R "$REPO" -p moved.txt -O moved_back.txt --clobber >/dev/null 2>&1 || break
+    missing=0
+    while IFS= read -r line; do
+      [ -n "$line" ] && ! grep -qx "$line" moved_back.txt && missing=1
+    done < moved.txt
+    [ "$missing" = 0 ] && break
+    cat moved_back.txt >> moved.txt
+    sort -u moved.txt -o moved.txt
+    sleep 2
+  done
+fi
 echo "done: $ID moved off GitHub to ${verified_targets[*]}"

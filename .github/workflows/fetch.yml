@@ -1,4 +1,4 @@
-# filmko-wf: 67
+# filmko-wf: 68
 name: fetch
 run-name: fetch ${{ inputs.id }}
 on:
@@ -13,6 +13,12 @@ on:
       name:
         description: title
         required: false
+      sources:
+        description: extra mirror URLs for the same file, one per line (optional)
+        required: false
+      referer:
+        description: Referer header for protected links (optional)
+        required: false
 permissions:
   contents: write
 concurrency:
@@ -26,6 +32,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       URL: ${{ inputs.url }}
       VID: ${{ inputs.id }}
+      SOURCES: ${{ inputs.sources }}
+      REFERER: ${{ inputs.referer }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
       MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
       OBJ_ENDPOINT: ${{ secrets.OBJ_ENDPOINT }}
       OBJ_BUCKET: ${{ secrets.OBJ_BUCKET }}
@@ -44,6 +53,9 @@ jobs:
           gh release download status -R "${GITHUB_REPOSITORY}" -p storage-status.json -O /tmp/st.json --clobber >/dev/null 2>&1 || echo '{}' > /tmp/st.json
           isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
           printf '%s' "$VID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
+          ID="$VID"
+          . tools/pjstatus.sh
+          pjstatus fetch running
           TAG="v-$VID"
           if gh release view "$TAG" >/dev/null 2>&1; then echo "already published"; exit 0; fi
           mkdir -p work
@@ -65,31 +77,56 @@ jobs:
             mv "$best" "$SRC"
           }
 
-          # 2) رابط مباشر لملف، وإلا نجرّب yt-dlp على الصفحة
+          # 2) رابط مباشر لملف: aria2 بعدة اتصالات + استكمال + إعادة محاولة، ومراقبة السرعة.
+          #    نلف على كل المصادر (الرابط الأساسي + المرايا): مصدر بطيء أو ميت نسيبه ونكمل على اللي بعده.
+          dl_aria() { # $1 = url
+            local u="$1" chk
+            for chk in true false; do
+              [ "$chk" = false ] && echo "verified TLS failed - fallback: skip certificate verification (user-approved)"
+              aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 \
+                --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 \
+                --check-certificate=$chk ${REFERER:+--referer="$REFERER"} \
+                -d work -o src.bin "$u" && [ -s "$SRC" ] && return 0
+              rm -f "$SRC"
+            done
+            return 1
+          }
           get_http() {
-            curl -fL --retry 3 --retry-delay 5 --max-time 20000 -o "$SRC" "$URL" \
-              || { echo "verified TLS failed - fallback: skip certificate verification (user-approved)"; curl -fkL --retry 3 --retry-delay 5 --max-time 20000 -o "$SRC" "$URL"; } || true
-            if [ -s "$SRC" ] && [ -n "$(vh "$SRC")" ]; then return 0; fi
-            echo "not a direct video file, trying page extraction (yt-dlp)"
+            local u ok=0
+            { printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}"; } | while IFS= read -r u; do
+              [ -n "$u" ] || continue
+              echo "trying source: $(printf '%s' "$u" | cut -c1-80)"
+              rm -f "$SRC"
+              if dl_aria "$u" && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
+              echo "source dead/too slow/not a video, trying next"
+            done
+            [ "$ok" = 1 ] && return 0
             rm -f "$SRC"
+            echo "no direct file from any source, trying page extraction (yt-dlp)"
             pip install -q --user yt-dlp
-            "$HOME/.local/bin/yt-dlp" --no-playlist -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$URL" \
-              || { echo "yt-dlp fallback: skip certificate verification (user-approved)"; "$HOME/.local/bin/yt-dlp" --no-check-certificate --no-playlist -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$URL"; } || return 1
+            { printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}"; } | while IFS= read -r u; do
+              [ -n "$u" ] || continue
+              rm -f work/page.*
+              "$HOME/.local/bin/yt-dlp" --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u" \
+                || { echo "yt-dlp fallback: skip certificate verification (user-approved)"; "$HOME/.local/bin/yt-dlp" --no-check-certificate --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u"; } || continue
+              [ -e work/page.* ] && break
+            done
+            [ -e work/page.* ] || return 1
             mv work/page.* "$SRC"
           }
 
           case "$URL" in
-            magnet:*) get_torrent "$URL" || { echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
+            magnet:*) get_torrent "$URL" || { pjstatus fetch failed torrent_dead "التورنت مفيهوش مصادر شغالة (سيدرز)"; echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
             http://*.torrent|https://*.torrent|http://*.torrent\?*|https://*.torrent\?*)
               curl -fL --retry 3 -o work/in.torrent "$URL" || curl -fkL --retry 3 -o work/in.torrent "$URL" || { echo "cannot fetch .torrent"; exit 1; }
-              get_torrent work/in.torrent || { echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
-            http://*|https://*) get_http || { echo "cannot get a video from this link"; exit 1; } ;;
-            *) echo "unsupported link"; exit 1 ;;
+              get_torrent work/in.torrent || { pjstatus fetch failed torrent_dead "التورنت مفيهوش مصادر شغالة (سيدرز)"; echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
+            http://*|https://*) get_http || { pjstatus fetch failed link_dead "اللينك ميت أو السيرفر مش بيرد"; echo "cannot get a video from this link"; exit 1; } ;;
+            *) pjstatus fetch failed link_dead "نوع اللينك ده مش مدعوم"; echo "unsupported link"; exit 1 ;;
           esac
-          [ -s "$SRC" ] || { echo "empty download"; exit 1; }
+          [ -s "$SRC" ] || { pjstatus fetch failed link_dead "اللينك ميت أو السيرفر مش بيرد"; echo "empty download"; exit 1; }
           rm -rf work/dl
           H="$(vh "$SRC")"
-          case "$H" in ''|*[!0-9]*) echo "not a video file"; exit 1 ;; esac
+          case "$H" in ''|*[!0-9]*) pjstatus fetch failed no_video "الملف اللي اتنزّل مش فيديو صالح"; echo "not a video file"; exit 1 ;; esac
           W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" 2>/dev/null | head -n1 | tr -d '\r' || true)"
           case "$W" in ''|*[!0-9]*) W=0 ;; esac
           echo "source size: ${W}x${H}"
@@ -137,7 +174,7 @@ jobs:
             fi
           done
           rm -f work/src.bin
-          ls work/*.mp4 >/dev/null 2>&1 || { echo "no output produced"; exit 1; }
+          ls work/*.mp4 >/dev/null 2>&1 || { pjstatus fetch failed encode_failed "حصلت مشكلة أثناء تجهيز جودات الفيديو"; echo "no output produced"; exit 1; }
           if [ -f "$GITHUB_WORKSPACE/flk-pub.pem" ]; then
             # التشفير مفعّل: نشفّر ونرفع المرايا هنا قبل إنشاء الإصدار، فالنسخة العادية عمرها ما بتتنشر على GitHub
             ID="$VID"
@@ -203,7 +240,9 @@ jobs:
           done
 
             gh release create "$TAG" ./*.flk "./$ID.key" "./$ID.mirrors.json" --title "$VID" --notes "filmko video"
+            pjstatus fetch ok
           else
             echo "encryption key (flk-pub.pem) is missing: refusing to publish a plain video. Enable encryption in the app first."
+            pjstatus fetch failed unknown "مفتاح التشفير مش متظبط"
             exit 1
           fi

@@ -43,6 +43,7 @@ jobs:
       MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
       EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      TMDB_KEY: ${{ secrets.TMDB_KEY }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

@@ -1,0 +1,31 @@
+# filmko-wf: 1
+name: support-intake
+run-name: support-intake ${{ inputs.kind }} ${{ inputs.msg_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: match or confirm
+        required: true
+      msg_id:
+        description: id of the admin message in adminsupport/main/msgs
+        required: true
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: support-intake
+  cancel-in-progress: false
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: handle support message
+        shell: bash
+        run: node tools/support_intake.mjs "${{ inputs.kind }}" "${{ inputs.msg_id }}"

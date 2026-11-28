@@ -83,7 +83,7 @@ gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/n
 if [ -f moved.txt ]; then
   grep -v -x "$ID" moved.txt | grep -v '^$' > moved_new.txt || true
   [ -s moved_new.txt ] || echo '# empty' > moved_new.txt
-  cmp -s moved.txt moved_new.txt || { gh release upload moved moved_new.txt -R "$REPO" --clobber && echo "moved.txt: $ID removed"; }
+  cmp -s moved.txt moved_new.txt || { gh release upload moved "moved_new.txt#moved.txt" -R "$REPO" --clobber && echo "moved.txt: $ID removed"; }
   rm -f moved.txt moved_new.txt
 fi
 echo "== purge $ID done =="

@@ -23,7 +23,8 @@ const msg = await fs.getDoc(`adminsupport/main/msgs/${cardMsg}`);
 if (!msg) { console.error('card message gone'); process.exit(1); }
 const inner = sealDec(process.env.SEAL_KEY, cardMsg, strField(msg, '_c'));
 const links = inner.card?.links || [];
-const pick = links.find((l) => (l.s || 0) === season && (l.e || 0) === number) || links[0];
+const exact = links.find((l) => (l.s || 0) === season && (l.e || 0) === number);
+const pick = exact || (strField(job, 'type') === 'series' ? null : links[0]);
 if (!pick?.u) { console.error('no link for this item'); process.exit(1); }
 
 // series episodes get a doc_path; movies patch the title doc itself

@@ -58,6 +58,20 @@ const yearM = beforeLink.match(/\b(19|20)\d{2}\b/);
 const wantYear = yearM ? yearM[0] : '';
 const hint = beforeLink.replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim();
 
+// season/episode hints per link: "S01E05", "موسم 2 حلقة 5", "الحلقة 5", "ep 5" on the same line before the link
+function hintFor(line) {
+  const a = line.match(/s\s*(\d{1,2})\s*[ex]\s*(\d{1,3})/i);
+  if (a) return { s: +a[1], e: +a[2] };
+  const e = line.match(/(?:الحلقة|حلقة|ح|ep(?:isode)?\.?|e)\s*(\d{1,3})/i);
+  const s = line.match(/(?:الموسم|موسم|season)\s*(\d{1,2})/i);
+  return { s: s ? +s[1] : 0, e: e ? +e[1] : 0 };
+}
+const linkHints = links.map((u) => {
+  const line = text.split(/\r?\n/).find((l) => l.includes(u)) || '';
+  return hintFor(line.split(u)[0]);
+});
+const globalSeason = (() => { const m = beforeLink.match(/(?:الموسم|موسم|season)\s*(\d{1,2})/i); return m ? +m[1] : 0; })();
+
 if (KIND === 'match') {
   let card = null;
   if (hint) {
@@ -84,7 +98,7 @@ if (KIND === 'match') {
       if (short && short !== hint) hits = await search(short);
     }
     if (hits.length) {
-      card = { cid: newId('c'), ...pick(hits[0]), alts: hits.slice(1, 3).map(pick), links: links.map((u) => ({ s: 0, e: 0, u })) };
+      card = { cid: newId('c'), ...pick(hits[0]), alts: hits.slice(1, 3).map(pick), links: links.map((u, i) => ({ s: linkHints[i].s || globalSeason, e: linkHints[i].e, u })) };
     }
   }
   if (card) {
@@ -127,28 +141,58 @@ if (!card) {
 }
 
 const type = ctype === 'tv' || card.type === 'tv' ? 'series' : 'movie';
-const titleId = newId('t');
-
-// title doc with TMDb meta incl rd
 const det = await tmdb(card.type === 'tv' ? `/tv/${tmdbId}` : `/movie/${tmdbId}`, {});
 const rdFull = String(det.release_date || det.first_air_date || card.rd || '').slice(0, 10);
 const year = String(det.release_date || det.first_air_date || '').slice(0, 4) || card.year || '';
-const tFields = {
-  name: sv(det.title || det.name || card.title),
-  tmdbId: iv(Number(tmdbId)),
-  type: sv(type),
-  published: { booleanValue: false },
-};
-if (year) tFields.year = sv(year);
-if (rdFull && rdFull.slice(0, 4) === year) tFields.rd = sv(rdFull);
-if (card.poster) tFields.poster = sv(card.poster);
-await fs.patchDoc(`titles/${titleId}`, tFields);
-console.log(`title doc titles/${titleId} written (rd=${rdFull || 'none'})`);
+const tname = det.title || det.name || card.title;
+
+// series: attach to an existing title with the same TMDb id (never create a duplicate)
+let titleId = '', attached = false;
+if (type === 'series') {
+  const all = await fs.listDocs('titles', 300).catch(() => []);
+  const hit = all.find((d) => intField(d, 'tmdbId') === Number(tmdbId) && strField(d, 'type') === 'series');
+  if (hit) { titleId = docId(hit); attached = true; }
+}
+if (!titleId) titleId = newId('t');
+
+if (!attached) {
+  const tFields = {
+    name: sv(tname), tmdbId: iv(Number(tmdbId)), type: sv(type), published: { booleanValue: false },
+  };
+  if (year) tFields.year = sv(year);
+  if (rdFull && rdFull.slice(0, 4) === year) tFields.rd = sv(rdFull);
+  if (card.poster) tFields.poster = sv(card.poster);
+  await fs.patchDoc(`titles/${titleId}`, tFields);
+  console.log(`title doc titles/${titleId} written (rd=${rdFull || 'none'})`);
+} else console.log(`attached to existing titles/${titleId}`);
+
+// episode numbering (series): explicit hints win; others continue after the last existing/previous episode
+let assigned = [];
+if (type === 'series') {
+  const eps = attached ? await fs.listDocs(`titles/${titleId}/episodes`, 300).catch(() => []) : [];
+  const maxBy = {};
+  for (const d of eps) { const m = docId(d).match(/^s(\d+)e(\d+)$/i); if (m) maxBy[+m[1]] = Math.max(maxBy[+m[1]] || 0, +m[2]); }
+  const defSeason = (card.links || []).map((l) => l.s || 0).find((x) => x) || (Object.keys(maxBy).length ? Math.max(...Object.keys(maxBy).map(Number)) : 1);
+  let curS = 0, curE = 0;
+  for (const l of card.links || []) {
+    let S = l.s || defSeason, E = l.e || 0;
+    if (!E) E = (S === curS && curE ? curE : (maxBy[S] || 0)) + 1;
+    curS = S; curE = E; maxBy[S] = Math.max(maxBy[S] || 0, E);
+    assigned.push({ ...l, s: S, e: E });
+  }
+  // persist assigned numbers in the sealed card message (queue_link reads links from it)
+  card.links = assigned;
+  await fs.patchDoc(`adminsupport/main/msgs/${cardMsgId}`, { _c: sv(sealEnc(SEAL, cardMsgId, { from: 'assistant', text: 'لقيت دول - أكّد اللي تقصده:', diag: false, att: [], confirm: '', card })) }, ['_c']);
+  // pre-create episode docs (season/number/createdAt) so the app lists them in order
+  for (const l of assigned) {
+    await fs.patchDoc(`titles/${titleId}/episodes/s${String(l.s).padStart(2, '0')}e${String(l.e).padStart(3, '0')}`, { season: iv(l.s), number: iv(l.e), createdAt: iv(Date.now()) });
+  }
+}
 
 // queue job: one item per link/episode; ids are the fetch/pjstatus item ids
-const items = (card.links && card.links.length ? card.links : []).map((l) => ({
-  id: newId('mx'), season: l.s || 0, number: l.e || 0,
-}));
+const items = type === 'series' && assigned.length
+  ? assigned.map((l) => ({ id: newId('mx'), season: l.s, number: l.e }))
+  : (card.links && card.links.length ? card.links : []).map((l) => ({ id: newId('mx'), season: l.s || 0, number: l.e || 0 }));
 if (!items.length) items.push({ id: newId('mx'), season: 0, number: 0 });
 const jobId = newId('j');
 await fs.patchDoc(`pqueue/${jobId}`, {
@@ -156,7 +200,7 @@ await fs.patchDoc(`pqueue/${jobId}`, {
   cid: sv(cid),
   type: sv(type),
   tmdbId: iv(Number(tmdbId)),
-  title: sv(det.title || det.name || card.title),
+  title: sv(tname),
   titleId: sv(titleId),
   cardMsg: sv(cardMsgId),
   state: sv('queued'),
@@ -171,9 +215,10 @@ for (const it of items) {
   const r = await fetch('https://api.github.com/repos/maser0000000-cell/filmko-videos/actions/workflows/fetch.yml/dispatches', {
     method: 'POST',
     headers: { Authorization: `Bearer ${GH}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ref: 'main', inputs: { id: it.id, url: '', job_id: jobId, item_id: it.id, name: det.title || det.name || card.title } }),
+    body: JSON.stringify({ ref: 'main', inputs: { id: it.id, url: '', job_id: jobId, item_id: it.id, name: tname } }),
   });
   console.log(`dispatch fetch ${it.id}: ${r.status}`);
 }
-await postMsg('assistant', { text: type === 'series' ? `اتسجّل في المهام: ${items.length} حلقة. هجهزهم واحد واحد.` : 'اتسجّل في المهام وهجهزه.' });
+const sum = (() => { if (type !== 'series' || !assigned.length) return ''; const by = {}; for (const l of assigned) (by[l.s] = by[l.s] || []).push(l.e); return Object.entries(by).map(([k, v]) => `موسم ${k}: حلقة ${Math.min(...v)}${v.length > 1 ? ' إلى ' + Math.max(...v) : ''}`).join('، '); })();
+await postMsg('assistant', { text: type === 'series' ? `فهمت: «${tname}» ${attached ? '(ضفتها على المسلسل الموجود)' : '(مسلسل جديد)'} - ${sum} (${items.length} حلقة). هجهزهم واحد واحد. لو الأرقام غلط ابعتلي S01E05 جنب كل لينك.` : 'اتسجّل في المهام وهجهزه.' });
 await setIdle();

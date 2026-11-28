@@ -37,6 +37,7 @@ if (state === 'failed') {
   process.exit(0);
 }
 if (stage === 'done' && state === 'ok') {
+  if (strField(job, 'type') === 'series' && strField(job, 'titleId')) await fs.patchDoc(`titles/${strField(job, 'titleId')}`, { published: { booleanValue: true } }, ['published']).catch(() => {});
   // all items done?
   const states = await Promise.all(items.map((i) => fs.getDoc(`pjstatus/${i}`).catch(() => null)));
   const allDone = states.every((s) => s && strField(s, 'stage') === 'done' && strField(s, 'state') === 'ok');

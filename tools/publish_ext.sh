@@ -144,10 +144,36 @@ done
 fields="$(jq -n "${jqargs[@]}" "$jqprog")"
 fspatch "titles/$TITLE_ID?$mask" "{\"fields\":$fields}"
 
-# vkeys doc: wrapped key blob, exactly what the app reads today
-kraw="$(cat "$ID.key")"
-fspatch "vkeys/$ID?updateMask.fieldPaths=k&updateMask.fieldPaths=at" \
-  "{\"fields\":{\"k\":{\"stringValue\":\"$kraw\"},\"at\":{\"timestampValue\":\"$(date -u +%FT%TZ)\"}}}"
+# vkeys doc: the app needs the RAW 32-byte AES key as base64 in k (not the wrapped blob).
+# Keep an existing valid k; otherwise unwrap $ID.key with the secrets/enc RSA-3072
+# private key (RSA-OAEP SHA-256). Fail loudly if a 32-byte key cannot be produced.
+existing_k="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID" | jq -r '.fields.k.stringValue // empty' || true)"
+k_b64=""
+if [ -n "$existing_k" ] && [ "$(printf '%s' "$existing_k" | base64 -d 2>/dev/null | wc -c)" = "32" ]; then
+  echo "vkeys/$ID: existing k valid (32 bytes) - kept"
+else
+  enc_key_b64="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/secrets/enc" | jq -r '.fields.key.stringValue // empty')"
+  [ -n "$enc_key_b64" ] || { echo "ABORT: secrets/enc private key unreadable - GitHub release untouched"; exit 1; }
+  printf '%s' "$enc_key_b64" | base64 -d > /tmp/enc_priv.der 2>/dev/null
+  openssl pkey -inform DER -in /tmp/enc_priv.der -out /tmp/enc_priv.pem 2>/dev/null
+  chmod 600 /tmp/enc_priv.der /tmp/enc_priv.pem
+  if ! base64 -d "$ID.key" 2>/dev/null | openssl pkeyutl -decrypt -inkey /tmp/enc_priv.pem \
+      -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out /tmp/raw_key.bin 2>/dev/null; then
+    shred -u /tmp/enc_priv.der /tmp/enc_priv.pem 2>/dev/null || rm -f /tmp/enc_priv.der /tmp/enc_priv.pem
+    echo "ABORT: could not unwrap $ID.key with RSA-OAEP SHA-256 - GitHub release untouched"; exit 1
+  fi
+  shred -u /tmp/enc_priv.der /tmp/enc_priv.pem 2>/dev/null || rm -f /tmp/enc_priv.der /tmp/enc_priv.pem
+  [ "$(wc -c < /tmp/raw_key.bin)" = "32" ] || { shred -u /tmp/raw_key.bin 2>/dev/null || rm -f /tmp/raw_key.bin; echo "ABORT: unwrapped key is not 32 bytes - GitHub release untouched"; exit 1; }
+  k_b64="$(base64 -w0 /tmp/raw_key.bin)"
+  shred -u /tmp/raw_key.bin 2>/dev/null || rm -f /tmp/raw_key.bin
+  fspatch "vkeys/$ID?updateMask.fieldPaths=k&updateMask.fieldPaths=at" \
+    "{\"fields\":{\"k\":{\"stringValue\":\"$k_b64\"},\"at\":{\"timestampValue\":\"$(date -u +%FT%TZ)\"}}}"
+  unset k_b64
+fi
+# post-write check: the stored k must decode to exactly 32 bytes
+got_len="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID" | jq -r '.fields.k.stringValue // empty' | base64 -d 2>/dev/null | wc -c)"
+[ "$got_len" = "32" ] || { echo "ABORT: post-write check failed - vkeys/$ID.k does not decode to 32 bytes"; exit 1; }
+echo "vkeys/$ID verified: k decodes to 32 bytes"
 
 # vmirrors doc: one field per quality file with the verified external URLs
 mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: (.value | map({stringValue: .}))}}}) | from_entries)}' mirrors_merged.json)"

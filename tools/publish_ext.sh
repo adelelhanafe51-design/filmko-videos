@@ -99,17 +99,17 @@ fi
 primary="${verified_targets[0]}"
 read -ra purls <<< "${target_urls[$primary]}"
 declare -A play
-for u in "${purls[@]}"; do
-  n="$(basename "$u" .flk)"; q="${n##*-}"
-  play["$q"]="$u"
+for i in "${!flks[@]}"; do
+  n="$(basename "${flks[$i]}" .flk)"; q="${n##*-}"
+  play["$q"]="${purls[$i]}"
 done
-# merge mirror urls into mirrors json
+# merge mirror urls into mirrors json (urls[i] always pairs with flks[i] - never derive the key from the URL)
 cp "$ID.mirrors.json" mirrors_merged.json 2>/dev/null || echo '{}' > mirrors_merged.json
 for t in "${verified_targets[@]}"; do
   read -ra uu <<< "${target_urls[$t]}"
-  for u in "${uu[@]}"; do
-    n="$(basename "$u" .flk)"; key="${n/-/_}"
-    jq --arg k "$key" --arg v "$u" '.[$k] = ((.[$k] // []) + [$v] | unique)' mirrors_merged.json > m.json && mv m.json mirrors_merged.json
+  for i in "${!flks[@]}"; do
+    n="$(basename "${flks[$i]}" .flk)"; key="${n/-/_}"
+    jq --arg k "$key" --arg v "${uu[$i]}" '.[$k] = ((.[$k] // []) + [$v] | unique)' mirrors_merged.json > m.json && mv m.json mirrors_merged.json
   done
 done
 

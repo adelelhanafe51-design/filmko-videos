@@ -57,7 +57,7 @@ if [ -n "$HFT" ] && [ -n "$HFR" ]; then
 fi
 
 # 2) firestore docs
-for d in "vmirrors/$ID" "vkeys/$ID" "hub.pjobs/$ID"; do echo "fs $d: $(fsdel "$d")"; done
+for d in "vmirrors/$ID" "vkeys/$ID" "pjstatus/$ID"; do echo "fs $d: $(fsdel "$d")"; done
 if [ -n "${DOC_PATH:-}" ]; then echo "fs $DOC_PATH: $(fsdel "$DOC_PATH")"
 else echo "fs titles/${TITLE_ID:-$ID}: $(fsdel "titles/${TITLE_ID:-$ID}")"; fi
 

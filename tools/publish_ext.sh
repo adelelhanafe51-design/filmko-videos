@@ -4,6 +4,7 @@
 # Never deletes anything from GitHub unless MIN_COPIES external copies are verified
 # by re-downloading every file and comparing SHA-256. Plaintext never leaves the runner.
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 ID="${ID:?video id required}"          # e.g. mwznov84f5z
 REPO="${REPO:?owner/repo required}"    # filmko-videos repo
@@ -33,7 +34,7 @@ echo "files: ${flks[*]}"
 declare -A sha
 for f in "${flks[@]}"; do sha["$f"]="$(sha256sum "$f" | cut -d' ' -f1)"; done
 
-. "$(cd "$(dirname "$0")" && pwd)/ext_lib.sh"
+. "$SCRIPT_DIR/ext_lib.sh"
 
 # ---- upload + verify per target ----
 verified_targets=()

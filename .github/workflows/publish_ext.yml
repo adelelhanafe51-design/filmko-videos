@@ -1,0 +1,46 @@
+name: publish-ext
+run-name: publish-ext ${{ inputs.id }} (move to external storage, then clean GitHub)
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: video id (from the v-<id> release, already encrypted)
+        required: true
+      title_id:
+        description: Firestore title doc id (defaults to the video id)
+        required: false
+      name:
+        description: title name to write into the app (optional)
+        required: false
+      dry_run:
+        description: verify only - no Firestore writes, no GitHub deletion
+        type: boolean
+        default: true
+      min_copies:
+        description: verified external copies required before any deletion
+        default: "2"
+permissions:
+  contents: write
+concurrency:
+  group: publish-ext-${{ inputs.id }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ID: ${{ inputs.id }}
+      TITLE_ID: ${{ inputs.title_id }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+      MIN_COPIES: ${{ inputs.min_copies }}
+      REPO: ${{ github.repository }}
+      NAME: ${{ inputs.name }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: publish to external storage, verify, register, then clean GitHub
+        shell: bash
+        run: bash tools/publish_ext.sh

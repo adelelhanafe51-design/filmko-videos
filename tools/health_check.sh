@@ -7,10 +7,11 @@
 #   - write config/storage (provider health) and config/alerts (warn/crit)
 # Alerts only what it cannot fix: provider auth death, capacity >= 80%, copies < MIN_COPIES.
 set -uo pipefail   # no -e: individual failures must not kill the sweep
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 REPO="${REPO:?}"; MIN_COPIES="${MIN_COPIES:-2}"
 FS_PROJECT="${FIREBASE_PROJECT:-filmko-main}"
-. "$(cd "$(dirname "$0")" && pwd)/ext_lib.sh"
+. "$SCRIPT_DIR/ext_lib.sh"
 
 # ---- firebase token ----
 SA="${FIREBASE_SA:?}"

@@ -10,7 +10,7 @@ set -uo pipefail   # no -e: individual failures must not kill the sweep
 
 REPO="${REPO:?}"; MIN_COPIES="${MIN_COPIES:-2}"
 FS_PROJECT="${FIREBASE_PROJECT:-filmko-main}"
-. "$(dirname "$0")/ext_lib.sh"
+. "$(cd "$(dirname "$0")" && pwd)/ext_lib.sh"
 
 # ---- firebase token ----
 SA="${FIREBASE_SA:?}"

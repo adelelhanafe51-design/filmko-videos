@@ -17,7 +17,7 @@ upload_one() { # provider cred base file -> prints public url
   case "$prov" in
     gitlab)
       curl -sf -X PUT -H "PRIVATE-TOKEN: $cred" -H 'Content-Type: application/octet-stream' \
-        --data-binary "@$f" "$base/filmko/$ID/$(basename "$f")" >/dev/null || return 1
+        -T "$f" "$base/filmko/$ID/$(basename "$f")" >/dev/null || return 1
       printf '%s\n' "$base/filmko/$ID/$(basename "$f")" ;;
     pixeldrain)
       resp="$(curl -sf -u ":$cred" -F "file=@$f" "$base/file")" || return 1

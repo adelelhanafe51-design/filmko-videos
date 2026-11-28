@@ -1,0 +1,38 @@
+name: purge
+run-name: purge ${{ inputs.id }} (remove every trace of one item)
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: video id to remove completely
+        required: true
+      title_id:
+        description: Firestore title doc id (defaults to the video id)
+        required: false
+      doc_path:
+        description: full Firestore doc path instead of titles/<title_id> (series episode)
+        required: false
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: purge-${{ inputs.id }}
+  cancel-in-progress: false
+jobs:
+  purge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ID: ${{ inputs.id }}
+      TITLE_ID: ${{ inputs.title_id }}
+      DOC_PATH: ${{ inputs.doc_path }}
+      REPO: ${{ github.repository }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: remove every trace of the item
+        shell: bash
+        run: bash tools/purge.sh

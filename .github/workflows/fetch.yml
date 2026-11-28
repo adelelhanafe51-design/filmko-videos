@@ -1,4 +1,4 @@
-# filmko-wf: 68
+# filmko-wf: 69
 name: fetch
 run-name: fetch ${{ inputs.id }}
 on:
@@ -93,25 +93,26 @@ jobs:
           }
           get_http() {
             local u ok=0
-            { printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}"; } | while IFS= read -r u; do
+            while IFS= read -r u; do
               [ -n "$u" ] || continue
               echo "trying source: $(printf '%s' "$u" | cut -c1-80)"
               rm -f "$SRC"
               if dl_aria "$u" && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
               echo "source dead/too slow/not a video, trying next"
-            done
+            done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
             [ "$ok" = 1 ] && return 0
             rm -f "$SRC"
             echo "no direct file from any source, trying page extraction (yt-dlp)"
             pip install -q --user yt-dlp
-            { printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}"; } | while IFS= read -r u; do
+            while IFS= read -r u; do
               [ -n "$u" ] || continue
-              rm -f work/page.*
-              "$HOME/.local/bin/yt-dlp" --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u" \
-                || { echo "yt-dlp fallback: skip certificate verification (user-approved)"; "$HOME/.local/bin/yt-dlp" --no-check-certificate --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u"; } || continue
-              [ -e work/page.* ] && break
-            done
-            [ -e work/page.* ] || return 1
+              rm -f work/page.mkv work/page.mp4 work/page.webm
+              if "$HOME/.local/bin/yt-dlp" --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u" \
+                || { echo "yt-dlp fallback: skip certificate verification (user-approved)"; "$HOME/.local/bin/yt-dlp" --no-check-certificate --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u"; }; then
+                ls work/page.* >/dev/null 2>&1 && break
+              fi
+            done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
+            ls work/page.* >/dev/null 2>&1 || return 1
             mv work/page.* "$SRC"
           }
 

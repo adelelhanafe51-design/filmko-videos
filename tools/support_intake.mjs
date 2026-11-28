@@ -20,7 +20,7 @@ const newId = (p) => p + Date.now().toString(36) + Math.random().toString(36).sl
 async function postMsg(from, inner) {
   const id = newId('m');
   await fs.createDoc('adminsupport/main/msgs', id, {
-    from: sv(from), at: iv(Date.now()), _c: sv(sealEnc(SEAL, id, { from, diag: '', att: [], confirm: '', ...inner })),
+    from: sv(from), at: iv(Date.now()), _c: sv(sealEnc(SEAL, id, { from, diag: false, att: [], confirm: '', ...inner })),
   });
   return id;
 }
@@ -52,13 +52,15 @@ async function tmdb(path, params) {
 
 const LINK_RE = /(https?:\/\/[^\s]+|magnet:\?[^\s]+|flk:\/\/[^\s]+)/g;
 const links = (text.match(LINK_RE) || []).map((u) => u.replace(/[),.،؛]+$/, ''));
-const hint = text.replace(LINK_RE, ' ').replace(/\s+/g, ' ').trim();
+// title text comes before the first link; a standalone 4-digit year is not part of the title
+const beforeLink = text.split(LINK_RE)[0] || '';
+const yearM = beforeLink.match(/\b(19|20)\d{2}\b/);
+const wantYear = yearM ? yearM[0] : '';
+const hint = beforeLink.replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim();
 
 if (KIND === 'match') {
   let card = null;
   if (hint) {
-    const res = await tmdb('/search/multi', { query: hint, include_adult: 'false' });
-    const hits = (res.results || []).filter((r) => r.media_type === 'movie' || r.media_type === 'tv');
     const pick = (r) => ({
       tmdbId: r.id,
       type: r.media_type === 'tv' ? 'tv' : 'movie',
@@ -67,6 +69,20 @@ if (KIND === 'match') {
       poster: r.poster_path ? `https://image.tmdb.org/t/p/w500${r.poster_path}` : '',
       rd: String(r.release_date || r.first_air_date || '').slice(0, 10),
     });
+    const search = async (q) => {
+      const res = await tmdb('/search/multi', { query: q, include_adult: 'false' });
+      let hits = (res.results || []).filter((r) => r.media_type === 'movie' || r.media_type === 'tv');
+      if (wantYear) {
+        const same = hits.filter((r) => String(r.release_date || r.first_air_date || '').slice(0, 4) === wantYear);
+        if (same.length) hits = [...same, ...hits.filter((r) => !same.includes(r))];
+      }
+      return hits;
+    };
+    let hits = await search(hint);
+    if (!hits.length) {
+      const short = hint.split(' ').slice(0, 3).join(' ');
+      if (short && short !== hint) hits = await search(short);
+    }
     if (hits.length) {
       card = { cid: newId('c'), ...pick(hits[0]), alts: hits.slice(1, 3).map(pick), links: links.map((u) => ({ s: 0, e: 0, u })) };
     }

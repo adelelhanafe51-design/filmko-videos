@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Server-side trigger for the external move (no phone needed).
+Finds titles/episodes whose play links still point at an encrypted GitHub release (v-<id>/<name>.flk)
+and dispatches publish_ext.yml for each such id. Idempotent. Env: FIREBASE_SA, GH_TOKEN, REPO. Flags: --dry (print only).
+Safety: only ids whose v-<id> release still exists; only releases older than MIN_AGE_MIN (the app gets the first chance);
+skips ids with a run queued/in progress, or with >= 3 failed runs. Never touches vmirrors/vkeys or any title not pointing at a GitHub release."""
+import os, sys, re, json, time, subprocess, urllib.request, urllib.parse
+DRY = "--dry" in sys.argv
+REPO = os.environ.get("REPO", "")
+MIN_AGE_MIN = int(os.environ.get("MIN_AGE_MIN", "20"))
+RX = re.compile(r"/releases/download/v-([a-z0-9]+)/[A-Za-z0-9._-]+\.flk$")
+Q = ("144","240","360","480","720","1080")
+def sa_token():
+    import jwt
+    k = json.loads(os.environ["FIREBASE_SA"]); now = int(time.time())
+    a = jwt.encode({"iss": k["client_email"], "scope": "https://www.googleapis.com/auth/datastore",
+                    "aud": "https://oauth2.googleapis.com/token", "iat": now, "exp": now + 3000}, k["private_key"], algorithm="RS256")
+    d = urllib.parse.urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": a}).encode()
+    return json.load(urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/token", d)))["access_token"], k["project_id"]
+def fs(url, t):
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + t})))
+def docs(base, t):
+    out, tok = [], ""
+    while True:
+        d = fs(base + "?pageSize=300" + (f"&pageToken={tok}" if tok else ""), t)
+        out += d.get("documents", []); tok = d.get("nextPageToken", "")
+        if not tok: return out
+def ids_of(doc):
+    f = doc.get("fields", {}); found = set()
+    for k in ["main"] + ["play" + q for q in Q] + ["dl" + q for q in Q]:
+        s = f.get(k, {}).get("stringValue", "")
+        m = RX.search(s)
+        if m: found.add(m.group(1))
+    return found
+def gh(*a):
+    return subprocess.run(["gh", *a], capture_output=True, text=True)
+def main():
+    t, pid = sa_token()
+    base = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents"
+    work = {}  # id -> (title_id, doc_path or "")
+    for td in docs(base + "/titles", t):
+        tid = td["name"].split("/")[-1]
+        for i in ids_of(td): work.setdefault(i, (tid, ""))
+        for ed in docs(base + f"/titles/{tid}/episodes", t):
+            for i in ids_of(ed): work.setdefault(i, (tid, f"titles/{tid}/episodes/" + ed["name"].split("/")[-1]))
+    print("candidates:", sorted(work))
+    runs = json.loads(gh("run", "list", "-R", REPO, "-w", "publish_ext.yml", "-L", "100", "--json", "displayTitle,status,conclusion").stdout or "[]")
+    for vid, (tid, path) in sorted(work.items()):
+        rel = gh("release", "view", f"v-{vid}", "-R", REPO, "--json", "publishedAt,createdAt")
+        if rel.returncode != 0: print(vid, "skip: release gone"); continue
+        ts = json.loads(rel.stdout).get("createdAt", "")
+        import calendar
+        age = (time.time() - calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ"))) / 60 if ts else 0
+        if age < MIN_AGE_MIN: print(vid, f"skip: release {age:.0f} min old (< {MIN_AGE_MIN})"); continue
+        mine = [r for r in runs if vid in r.get("displayTitle", "")]
+        if any(r["status"] in ("queued", "in_progress", "waiting", "pending") for r in mine): print(vid, "skip: run in progress"); continue
+        if sum(1 for r in mine if r.get("conclusion") == "failure") >= 3: print(vid, "skip: 3 failed runs, needs a human"); continue
+        cmd = ["workflow", "run", "publish_ext.yml", "-R", REPO, "-f", f"id={vid}", "-f", f"title_id={tid}", "-f", "dry_run=false", "-f", "min_copies=3"]
+        if path: cmd += ["-f", f"doc_path={path}"]
+        if DRY: print(vid, "DRY would dispatch:", " ".join(cmd[3:])); continue
+        r = gh(*cmd); print(vid, "dispatched" if r.returncode == 0 else "dispatch failed: " + r.stderr[:200])
+main()

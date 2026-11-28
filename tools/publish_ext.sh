@@ -72,12 +72,13 @@ fi
 # ---- build per-quality link maps (primary = first verified target, mirrors = rest) ----
 primary="${verified_targets[0]}"
 read -ra purls <<< "${target_urls[$primary]}"
-# titles doc keeps the GitHub-shaped /releases/download/ links as the app's identity keys
-# (dead after cleanup; real copies live in vmirrors/{id}).
+# titles/episode docs keep NEUTRAL identity links: flk://<id>/<file>.flk
+# (never a live URL; real copies live in vmirrors/{id}). The app maps both this
+# form and the older GitHub /releases/download/ shape to the same identity.
 declare -A play
 for i in "${!flks[@]}"; do
   n="$(basename "${flks[$i]}" .flk)"; q="${n##*-}"
-  play["$q"]="https://github.com/$REPO/releases/download/$TAG/${flks[$i]}"
+  play["$q"]="flk://$ID/${flks[$i]}"
 done
 # merge mirror urls into mirrors json (urls[i] always pairs with flks[i] - never derive the key from the URL)
 cp "$ID.mirrors.json" mirrors_merged.json 2>/dev/null || echo '{}' > mirrors_merged.json

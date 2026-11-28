@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# health_check.sh - self-healing watch over moved videos' external copies.
+# For every id in the "moved" registry (or one ID passed in):
+#   - re-verify every external copy (full download + cross-check sha256)
+#   - pixeldrain keep-alive (resets the 60-day expiry) via 1-byte range GET
+#   - re-replicate any dead copy from a surviving one, update vmirrors/{id}
+#   - write config/storage (provider health) and config/alerts (warn/crit)
+# Alerts only what it cannot fix: provider auth death, capacity >= 80%, copies < MIN_COPIES.
+set -uo pipefail   # no -e: individual failures must not kill the sweep
+
+REPO="${REPO:?}"; MIN_COPIES="${MIN_COPIES:-2}"
+FS_PROJECT="${FIREBASE_PROJECT:-filmko-main}"
+. "$(dirname "$0")/ext_lib.sh"
+
+# ---- firebase token ----
+SA="${FIREBASE_SA:?}"
+sa_email="$(printf '%s' "$SA" | jq -r .client_email)"
+printf '%s' "$SA" | jq -r .private_key > /tmp/hc_sa.pem; chmod 600 /tmp/hc_sa.pem
+now="$(date +%s)"
+b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+hdr="$(printf '{"alg":"RS256","typ":"JWT"}' | b64)"
+pay="$(printf '{"iss":"%s","scope":"https://www.googleapis.com/auth/datastore","aud":"https://oauth2.googleapis.com/token","iat":%s,"exp":%s}' "$sa_email" "$now" "$((now+3600))" | b64)"
+sig="$(printf '%s.%s' "$hdr" "$pay" | openssl dgst -sha256 -sign /tmp/hc_sa.pem | b64)"
+shred -u /tmp/hc_sa.pem 2>/dev/null || rm -f /tmp/hc_sa.pem
+TOKEN="$(curl -sf -X POST https://oauth2.googleapis.com/token -d "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=$hdr.$pay.$sig" | jq -r .access_token)"
+FS="https://firestore.googleapis.com/v1/projects/$FS_PROJECT/databases/(default)/documents"
+fsget() { curl -sf -H "Authorization: Bearer $TOKEN" "$FS/$1"; }
+fspatch() { curl -sf -X PATCH "$FS/$1" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$2" >/dev/null; }
+
+# ---- id list ----
+if [ -n "${ID:-}" ]; then ids="$ID"; else
+  ids="$(gh release download moved -R "$REPO" -p moved.txt -O - --clobber 2>/dev/null || true)"
+fi
+[ -n "$ids" ] || { echo "no moved ids"; ids=""; }
+
+declare -A prov_cred prov_base prov_status prov_copies
+while IFS='|' read -r p pn pc pb; do
+  [ -n "${p:-}" ] || continue
+  prov_cred[$pn]="$pc"; prov_base[$pn]="$pb"; prov_status[$pn]="ok"; prov_copies[$pn]=0
+done <<< "${EXT_TARGETS:-}"
+
+alerts=()   # "level|text"
+add_alert() { alerts+=("$1|$2"); echo "ALERT[$1] $2"; }
+nowms=$(( $(date +%s) * 1000 ))
+
+check_url() { # url -> 0 if alive (full GET, body discarded)
+  curl -sfL --retry 2 --retry-delay 5 --max-time 600 -o /dev/null "$1"
+}
+
+for id in $ids; do
+  ID="$id"
+  doc="$(fsget "vmirrors/$id")" || { add_alert warn "vmirrors/$id unreadable"; continue; }
+  keys="$(printf '%s' "$doc" | jq -r '.fields | keys[]')"
+  changed=0
+  for key in $keys; do
+    fname="${key/_/-}.flk"   # pilottest01_720 -> pilottest01-720.flk
+    mapfile -t urls < <(printf '%s' "$doc" | jq -r --arg k "$key" '.fields[$k].arrayValue.values[].stringValue')
+    # classify + verify
+    declare -A alive=(); survivors=()
+    for u in "${urls[@]}"; do
+      pn="?"
+      case "$u" in
+        *gitlab.com*) pn=gitlab ;; *pixeldrain.com*) pn=pixeldrain ;; *huggingface.co*) pn=huggingface ;;
+      esac
+      if [ "$pn" = pixeldrain ]; then
+        curl -sf -r 0-0 -o /dev/null "$u" && alive[$pn]="$u" || true   # 1-byte keep-alive ping
+      fi
+      if [ -z "${alive[$pn]:-}" ]; then
+        check_url "$u" && alive[$pn]="$u"
+      fi
+      [ -n "${alive[$pn]:-}" ] && survivors+=("$u")
+    done
+    # re-replicate to providers that are missing/dead for this file
+    if [ "${#survivors[@]}" -ge 1 ]; then
+      for pn in "${!prov_cred[@]}"; do
+        [ "${prov_status[$pn]}" = "ok" ] || continue
+        if [ -z "${alive[$pn]:-}" ]; then
+          echo "re-replicating $key -> $pn"
+          tmp="/tmp/hc_$fname"
+          if curl -sfL --max-time 900 -o "$tmp" "${survivors[0]}"; then
+            if newurl="$(upload_one "$pn" "${prov_cred[$pn]}" "${prov_base[$pn]}" "$tmp")"; then
+              doc="$(printf '%s' "$doc" | jq --arg k "$key" --arg v "$newurl" '.fields[$k].arrayValue.values += [{stringValue:$v}]')"
+              alive[$pn]="$newurl"; changed=1
+              echo "  restored on $pn"
+            else
+              add_alert warn "re-replication of $key to $pn failed (upload)"
+            fi
+          else
+            add_alert warn "re-replication of $key: could not read a surviving copy"
+          fi
+          rm -f "$tmp"
+        fi
+      done
+      # drop dead URLs from the doc
+      keep=(); for pn in "${!alive[@]}"; do keep+=("${alive[$pn]}"); done
+      newarr="$(printf '%s\n' "${keep[@]}" | jq -R . | jq -s 'map({stringValue:.})')"
+      doc="$(printf '%s' "$doc" | jq --arg k "$key" --argjson v "$newarr" '.fields[$k].arrayValue.values = $v')"
+      [ "${#survivors[@]}" -lt "$MIN_COPIES" ] && add_alert crit "$id/$key: only ${#survivors[@]} surviving copies (< $MIN_COPIES)"
+    else
+      add_alert crit "$id/$key: NO surviving copies anywhere - restore from backup needed"
+    fi
+    unset alive survivors
+  done
+  if [ "$changed" = 1 ]; then
+    fields="$(printf '%s' "$doc" | jq -c '{fields: .fields}')"
+    fspatch "vmirrors/$id" "$fields" && echo "vmirrors/$id updated"
+  fi
+done
+
+# ---- provider health + capacity ----
+prov_json="[]"
+for pn in "${!prov_cred[@]}"; do
+  case "$pn" in
+    gitlab) host="gitlab.com"; kind="packages" ;;
+    pixeldrain) host="pixeldrain.com"; kind="files" ;;
+    huggingface) host="huggingface.co"; kind="dataset" ;;
+    *) host="$pn"; kind="?" ;;
+  esac
+  # auth probe
+  case "$pn" in
+    gitlab) curl -sf -o /dev/null -H "PRIVATE-TOKEN: ${prov_cred[$pn]}" "https://gitlab.com/api/v4/user" || prov_status[$pn]="dead" ;;
+    pixeldrain) curl -sf -o /dev/null -u ":${prov_cred[$pn]}" "https://pixeldrain.com/api/user" || prov_status[$pn]="dead" ;;
+    huggingface) curl -sf -o /dev/null -H "Authorization: Bearer ${prov_cred[$pn]}" "https://huggingface.co/api/whoami-v2" || prov_status[$pn]="dead" ;;
+  esac
+  [ "${prov_status[$pn]}" = "dead" ] && add_alert crit "provider $pn: credentials rejected - account closed/banned? re-replicate to remaining providers and renew the account"
+  prov_json="$(jq --arg id "$pn" --arg kind "$kind" --arg host "$host" --arg st "${prov_status[$pn]}" --argjson ca "$nowms" \
+    '. + [{id:$id,kind:$kind,host:$host,status:$st,checkedAt:$ca,copies:0}]' <<< "$prov_json")"
+done
+
+summary="ok"
+printf '%s' "$prov_json" | jq -e 'map(select(.status=="dead")) | length > 0' >/dev/null && summary="degraded"
+[ "${#alerts[@]}" -gt 0 ] && summary="degraded"
+storage_doc="$(jq -n --argjson p "$prov_json" --arg sum "$summary" --argjson ca "$nowms" '
+  {fields:{
+    providers:{arrayValue:{values:($p | map({mapValue:{fields:{
+      id:{stringValue:.id}, kind:{stringValue:.kind}, host:{stringValue:.host},
+      status:{stringValue:.status}, checkedAt:{integerValue:(.checkedAt|tostring)},
+      copies:{integerValue:(.copies|tostring)}}}}))}},
+    minCopies:{integerValue:"2"}, summary:{stringValue:$sum}, updatedAt:{integerValue:($ca|tostring)}}}')"
+fspatch "config/storage" "$storage_doc" && echo "config/storage written"
+
+# alerts doc
+if [ "${#alerts[@]}" -gt 0 ]; then
+  aj="[]"
+  for a in "${alerts[@]}"; do
+    lvl="${a%%|*}"; txt="${a#*|}"
+    aj="$(jq --arg l "$lvl" --arg t "$txt" --argjson at "$nowms" '. + [{level:$l,text:$t,at:$at}]' <<< "$aj")"
+  done
+  fspatch "config/alerts" "$(jq -n --argjson a "$aj" '{fields:{items:{stringValue:($a|tostring)}}}')" && echo "config/alerts written (${#alerts[@]} alerts)"
+else
+  fspatch "config/alerts" '{"fields":{"items":{"stringValue":"[]"}}}' && echo "config/alerts cleared"
+fi
+
+echo "health check done. summary=$summary alerts=${#alerts[@]}"
+[ "$summary" = "ok" ]

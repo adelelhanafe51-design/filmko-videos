@@ -76,4 +76,17 @@ def main():
         if path: cmd += ["-f", f"doc_path={path}"]
         if DRY: print(vid, "DRY would dispatch:", " ".join(cmd[3:])); continue
         r = gh(*cmd); print(vid, "dispatched" if r.returncode == 0 else "dispatch failed: " + r.stderr[:200])
+def sweep_orphans():
+    """temporary part-<id> releases (parallel slices) are deleted by fetch right after use; drop any left > 3h (failed run)"""
+    try:
+        rels = json.loads(gh("release", "list", "-R", REPO, "-L", "100", "--json", "tagName,createdAt").stdout or "[]")
+        import calendar
+        for r in rels:
+            tg = r.get("tagName", "")
+            if not tg.startswith("part-"): continue
+            ts = r.get("createdAt", ""); age = (time.time() - calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ"))) / 60 if ts else 999
+            if age > 180:
+                print("orphan", tg, f"{age:.0f} min old:", "DRY" if DRY else ("deleted" if gh("release", "delete", tg, "-R", REPO, "--cleanup-tag", "-y").returncode == 0 else "delete failed"))
+    except Exception as e: print("orphan sweep skipped:", e)
 main()
+sweep_orphans()

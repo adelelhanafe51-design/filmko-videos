@@ -32,6 +32,13 @@ for (const d of titles) {
     if (/github\.com\/[^"]*\/releases\/download/.test(s)) alerts.push(`«${strField(d, 'name') || id}»: مرايا قديمة على GitHub في vmirrors`);
   }
 }
+// support chat: a message left unanswered (status still "new") for 20+ minutes means the intake or chat path is stuck
+try {
+  const ms = await fs.listDocs('adminsupport/main/msgs', 300);
+  const rows = ms.map((d) => ({ from: strField(d, 'from'), at: intField(d, 'at') || 0 })).sort((x, y) => y.at - x.at);
+  // the newest message is from the admin and nothing (system ack or reply) followed it for 20+ minutes
+  if (rows[0] && rows[0].from === 'admin' && Date.now() - rows[0].at > 20 * 60_000) alerts.push('رسالة دعم لسه من غير رد بقالها أكتر من 20 دقيقة (فحص الدردشة)');
+} catch (e) { alerts.push('تعذر فحص دردشة الدعم: ' + e.message); }
 console.log(`audited ${titles.length} titles, fixed ${fixed}, alerts ${alerts.length}`);
 if (alerts.length) {
   const cur = await fs.getDoc('config/alerts').catch(() => null);

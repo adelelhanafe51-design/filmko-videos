@@ -145,6 +145,7 @@ jobs:
           W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" 2>/dev/null | head -n1 | tr -d '\r' || true)"
           case "$W" in ''|*[!0-9]*) W=0 ;; esac
           echo "source size: ${W}x${H}"
+          echo "T_DOWNLOAD_DONE $(date -u +%H:%M:%S) bytes=$(stat -c %s "$SRC")"
           # الجودة بتتحسب بالعرض أو الارتفاع (أيهما يحقق المستوى): الأفلام السينمائية عرضها 1920 وارتفاعها أقل من 1080
           # فكانت بتطلع 360 و720 بس. الجودات: 360 / 480 / 720 / 1080 (no 1440 or 4K, by design)
           QS=""
@@ -220,6 +221,7 @@ jobs:
             fi
           done
           rm -f work/src.bin
+          echo "T_CONVERT_DONE $(date -u +%H:%M:%S)"
           ls work/*.mp4 >/dev/null 2>&1 || { pjstatus fetch failed encode_failed "حصلت مشكلة أثناء تجهيز جودات الفيديو"; echo "no output produced"; exit 1; }
           if [ -f "$GITHUB_WORKSPACE/flk-pub.pem" ]; then
             # التشفير مفعّل: نشفّر ونرفع المرايا هنا قبل إنشاء الإصدار، فالنسخة العادية عمرها ما بتتنشر على GitHub

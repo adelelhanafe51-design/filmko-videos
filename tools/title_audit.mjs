@@ -1,7 +1,8 @@
 // tools/title_audit.mjs - post-publish self-check. Every title must have the full schema, sit in a valid home section,
 // and must not carry stale GitHub-release mirror urls. Auto-fixes what TMDb can derive; alerts (config/alerts) for the rest.
 import { fsToken, fsClient, strField, intField, sv } from './fs.mjs';
-import { makeTmdb } from './actors.mjs';
+import { makeTmdb, castFor, arr } from './actors.mjs';
+import { iv } from './fs.mjs';
 import { schemaFields, missingTitleFields } from './schema.mjs';
 const { token, project } = await fsToken(process.env.FIREBASE_SA);
 const fs = fsClient(token, project);
@@ -26,6 +27,20 @@ for (const d of titles) {
     }
     if (miss.length) alerts.push(`عنوان «${strField(d, 'name') || id}» ناقص: ${miss.join(', ')}`);
   }
+  // every cast member needs an actors/<id> doc with photo or bio (the app shows the avatar and profile card from it)
+  try {
+    const ids = (f.castIds?.arrayValue?.values || []).map((v) => v.integerValue).filter(Boolean);
+    let bad = false;
+    for (const aid of ids) { const a = await fs.getDoc(`actors/${aid}`).catch(() => null); if (!a || !(strField(a, 'photo') || strField(a, 'bio'))) { bad = true; break; } }
+    if ((!ids.length && f.cast?.arrayValue?.values?.length) || bad) {
+      const tid = intField(d, 'tmdbId');
+      if (tid) {
+        const r = await castFor(tmdb, fs, strField(d, 'type') === 'series' ? 'tv' : 'movie', tid);
+        if (r.cast.length) { await fs.patchDoc(`titles/${id}`, { cast: arr(r.cast, sv), castIds: arr(r.ids, iv) }, ['cast', 'castIds']); fixed++; console.log(`fixed actors for ${id}`); }
+        else alerts.push(`«${strField(d, 'name') || id}»: بيانات الممثلين ناقصة وTMDb ما رجعش ممثلين`);
+      }
+    }
+  } catch (e) { console.error(`actors check ${id}: ${e.message}`); }
   if (f.published?.booleanValue) {
     const vm = await fs.getDoc(`vmirrors/${id}`).catch(() => null);
     const s = JSON.stringify(vm?.fields || {});

@@ -37,6 +37,7 @@ def gh(*a):
 def main():
     t, pid = sa_token()
     base = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents"
+    server_items = set()  # server-owned jobs: no app 'first chance' wait
     work = {}  # id -> (title_id, doc_path or "")
     for td in docs(base + "/titles", t):
         tid = td["name"].split("/")[-1]
@@ -54,7 +55,9 @@ def main():
             jf = jd.get("fields", {}) if jd else {}
             if jf.get("owner", {}).get("stringValue") != "server": continue
             tid = jf.get("titleId", {}).get("stringValue", "")
-            if tid: work.setdefault(item, (tid, f.get("docPath", {}).get("stringValue", "")))
+            if tid:
+                work.setdefault(item, (tid, f.get("docPath", {}).get("stringValue", "")))
+                server_items.add(item)
     except Exception as e:
         print("pqueue scan skipped:", e)
     print("candidates:", sorted(work))
@@ -65,7 +68,7 @@ def main():
         ts = json.loads(rel.stdout).get("createdAt", "")
         import calendar
         age = (time.time() - calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ"))) / 60 if ts else 0
-        if age < MIN_AGE_MIN: print(vid, f"skip: release {age:.0f} min old (< {MIN_AGE_MIN})"); continue
+        if age < MIN_AGE_MIN and vid not in server_items: print(vid, f"skip: release {age:.0f} min old (< {MIN_AGE_MIN})"); continue
         mine = [r for r in runs if vid in r.get("displayTitle", "")]
         if any(r["status"] in ("queued", "in_progress", "waiting", "pending") for r in mine): print(vid, "skip: run in progress"); continue
         if sum(1 for r in mine if r.get("conclusion") == "failure") >= 3: print(vid, "skip: 3 failed runs, needs a human"); continue

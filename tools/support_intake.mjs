@@ -48,8 +48,9 @@ if (KIND === 'status') {
     const st = strField(j, 'state'); const title = strField(j, 'title') || '؟';
     const ids = (j.fields?.items?.arrayValue?.values || []).map((v) => strField({ fields: v.mapValue.fields }, 'id'));
     let stage = '';
-    for (const id of ids) { const p = await fs.getDoc(`pjstatus/${id}`).catch(() => null); if (p) { stage = strField(p, 'stage') || stage; } }
-    const stAr = { queued: 'في الانتظار', running: 'شغال' + (stage ? ' (مرحلة ' + ({ fetch: 'التحميل', enc: 'التشفير', publish_ext: 'النشر', done: 'الأخيرة' }[stage] || stage) + ')' : ''), failed: 'وقف بخطأ', done: 'خلص ✅' }[st] || st;
+    let sub = '';
+    for (const id of ids) { const p = await fs.getDoc(`pjstatus/${id}`).catch(() => null); if (p) { stage = strField(p, 'stage') || stage; sub = strField(p, 'reasonAr') || sub; } }
+    const stAr = { queued: 'في الانتظار', running: 'شغال' + (stage ? ' (' + (sub && stage === 'fetch' ? sub : 'مرحلة ' + ({ fetch: 'التحميل والتحويل والرفع', enc: 'التشفير', publish_ext: 'النشر', done: 'الأخيرة' }[stage] || stage)) + ')' : ''), failed: 'وقف بخطأ', done: 'خلص ✅' }[st] || st;
     lines.push(`• ${title}: ${stAr}${ids.length > 1 ? ' (' + ids.length + ' عنصر)' : ''}`);
   }
   await postMsg('assistant', { text: lines.length ? 'حالة المهام دلوقتي:\n' + lines.join('\n') : 'مفيش مهام شغالة دلوقتي.' });

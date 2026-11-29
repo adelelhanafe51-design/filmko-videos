@@ -103,6 +103,7 @@ const linkHints = links.map((u) => {
 });
 const globalSeason = (() => { const m = beforeLink.match(/(?:الموسم|موسم|season)\s*(\d{1,2})/i); return m ? +m[1] : 0; })();
 
+const clean0 = (t) => String(t || '').replace(/(^|\s)(فيلم|مسلسل|film|movie|series)(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim();
 if (KIND === 'match') {
   let card = null;
   if (hint || links.length) {
@@ -148,7 +149,19 @@ if (KIND === 'match') {
     await postMsg('assistant', { text: 'لقيت دول - أكّد اللي تقصده:', card });
     console.log(`match: card ${card.cid} "${card.title}" (${card.year}), ${card.links.length} link(s)`);
   } else {
-    await postMsg('assistant', { text: hint ? 'مش لاقي الاسم ده في TMDb - ابعتلي اسم الفيلم/المسلسل صح.' : 'ابعت اللينك ومعاه اسم الفيلم أو المسلسل.' });
+    // no exact hit: list the closest TMDb titles (looser queries) so he can answer with the right one
+    let near = [];
+    try {
+      const words = clean0(hint).split(' ').filter((w) => w.length > 1);
+      for (const q of [words.slice(0, 2).join(' '), words[0] || '', words.slice(-2).join(' ')].filter(Boolean)) {
+        const res = await tmdb('/search/multi', { query: q, include_adult: 'false', language: 'ar' });
+        for (const r of (res.results || [])) if ((r.media_type === 'movie' || r.media_type === 'tv') && !near.some((x) => x.id === r.id)) near.push(r);
+        if (near.length >= 5) break;
+      }
+    } catch { /* optional */ }
+    near = near.slice(0, 5);
+    const lst = near.map((r, i) => `${i + 1}) ${r.title || r.name} (${String(r.release_date || r.first_air_date || '').slice(0, 4) || '؟'})`).join('\n');
+    await postMsg('assistant', { text: hint ? (near.length ? 'مش لاقي الاسم ده بالظبط. أقرب نتايج:\n' + lst + '\nابعتلي اسم الصحيح مع اللينك (أو رقمه وأنا هكمل).' : 'مش لاقي الاسم ده في TMDb - ابعتلي اسم الفيلم/المسلسل صح.') : 'ابعت اللينك ومعاه اسم الفيلم أو المسلسل.' });
     console.log('match: no tmdb hit, asked for name');
   }
   await setIdle();

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       kind:
-        description: match or confirm
+        description: match, confirm or status
         required: true
       msg_id:
         description: id of the admin message in adminsupport/main/msgs

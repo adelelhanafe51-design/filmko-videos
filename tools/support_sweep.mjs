@@ -19,11 +19,12 @@ rows.sort((a, b) => a.at - b.at);
 const lastAssistant = rows.filter((r) => r.from === 'assistant').map((r) => r.at).pop() || 0;
 const now = Date.now();
 for (const m of rows) {
-  if (m.from !== 'admin' || m.at <= lastAssistant || now - m.at < 4 * 60_000 || now - m.at > 3 * 3600_000) continue;   // wait 4 min: the app's own dispatch usually answers first
+  if (m.from !== 'admin' || m.at <= lastAssistant || now - m.at < (m.i.confirm || LINK.test(String(m.i.text || '')) ? 4 : 1) * 60_000 || now - m.at > 3 * 3600_000) continue;   // wait 4 min: the app's own dispatch usually answers first
   const t = String(m.i.text || '');
   let kind = '';
   if (m.i.confirm) kind = 'confirm';
   else if (LINK.test(t) || /^\s*(?:رقم\s*)?[1-5]\s*$/.test(t)) kind = 'match';
+  else if (/(حالة|فين|وصل|خلص|لسه|status|progress)/i.test(t)) kind = 'status';
   if (!kind) continue;
   console.log(`sweep: ${kind} ${m.id}`);
   const r = spawnSync('node', ['tools/support_intake.mjs', kind, m.id], { stdio: 'inherit', env: process.env });

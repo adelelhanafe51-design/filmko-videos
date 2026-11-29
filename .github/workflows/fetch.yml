@@ -209,7 +209,7 @@ jobs:
             if [ -n "$SEGQ" ]; then
               NSEG=$(( (SRC_DUR + 239) / 240 ))
               # fair share of the ~20 free concurrent jobs: films fetching right now split 18 slots (each film also holds its own fetch job)
-              NF="$(gh run list -R "$GITHUB_REPOSITORY" -w fetch.yml -s in_progress -L 30 --json databaseId -q 'length' 2>/dev/null || echo 1)"; case "$NF" in ''|*[!0-9]*) NF=1 ;; esac; [ "$NF" -ge 1 ] || NF=1
+              NF="$(gh run list -R "$GITHUB_REPOSITORY" -w fetch.yml -s in_progress -L 30 --json displayTitle -q '[.[]|select(.displayTitle|test(" mx"))]|length' 2>/dev/null || echo 1)"; case "$NF" in ''|*[!0-9]*) NF=1 ;; esac; [ "$NF" -ge 1 ] || NF=1
               CAP=$(( (19 - NF) / NF )); [ "$CAP" -le 16 ] || CAP=16; [ "$CAP" -ge 2 ] || CAP=2
               echo "films fetching now: $NF, slice cap per film: $CAP"
               [ "$NSEG" -le "$CAP" ] || NSEG="$CAP"; [ "${PAR_TEST:-}" = 1 ] && NSEG=4; [ "$NSEG" -ge 2 ] || NSEG=2

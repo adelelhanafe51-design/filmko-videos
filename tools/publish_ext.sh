@@ -42,29 +42,50 @@ for f in "${flks[@]}"; do sha["$f"]="$(sha256sum "$f" | cut -d' ' -f1)"; done
 # ---- upload + verify per target ----
 verified_targets=()
 declare -A target_urls   # target -> space separated urls
+# targets run in parallel (different hosts); inside a target files upload in parallel, except hf (one commit at a time)
+mkdir -p res
+run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.urls
+  local tprov="$1" tname="$2" tcred="$3" tbase="$4" ok=1 i f got
+  echo "== target $tname ($tprov) =="
+  mkdir -p "res/$tname.u"
+  if [ "$tprov" = hf ]; then
+    for i in "${!flks[@]}"; do
+      upload_one "$tprov" "$tcred" "$tbase" "${flks[$i]}" > "res/$tname.u/$i" || { echo "  upload failed: ${flks[$i]}"; ok=0; break; }
+    done
+  else
+    local pids=()
+    for i in "${!flks[@]}"; do
+      ( upload_one "$tprov" "$tcred" "$tbase" "${flks[$i]}" > "res/$tname.u/$i" ) &
+      pids+=($!)
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || ok=0; done
+    [ "$ok" = 1 ] || echo "  upload failed on $tname"
+  fi
+  if [ "$ok" = 1 ]; then
+    local vp=()
+    for i in "${!flks[@]}"; do
+      ( u="$(cat "res/$tname.u/$i")"
+        g="$(curl -sfL --max-time 900 "$u" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: $u"; exit 1; }
+        [ "$g" = "${sha[${flks[$i]}]}" ] || { echo "  HASH MISMATCH: $u"; exit 1; } ) &
+      vp+=($!)
+    done
+    for pid in "${vp[@]}"; do wait "$pid" || ok=0; done
+  fi
+  if [ "$ok" = 1 ]; then
+    for i in "${!flks[@]}"; do cat "res/$tname.u/$i"; done | tr '\n' ' ' > "res/$tname.urls"
+    : > "res/$tname.ok"; echo "  VERIFIED $tname (${#flks[@]} files, hashes match)"
+  else echo "  target $tname NOT verified - not counted, files left in place for forensics"; fi
+}
+tnames=(); tpids=()
 while IFS='|' read -r tprov tname tcred tbase; do
   [ -n "${tprov:-}" ] && [ -n "${tcred:-}" ] && [ -n "${tbase:-}" ] || continue
-  echo "== target $tname ($tprov) =="
-  ok=1; urls=()
-  for f in "${flks[@]}"; do
-    if ! url="$(upload_one "$tprov" "$tcred" "$tbase" "$f")"; then
-      echo "  upload failed: $f"; ok=0; break
-    fi
-    urls+=("$url")
-  done
-  if [ "$ok" = 1 ]; then
-    for i in "${!flks[@]}"; do
-      got="$(curl -sfL --max-time 900 "${urls[$i]}" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: ${urls[$i]}"; ok=0; break; }
-      if [ "$got" != "${sha[${flks[$i]}]}" ]; then echo "  HASH MISMATCH: ${urls[$i]}"; ok=0; break; fi
-    done
-  fi
-  if [ "$ok" = 1 ]; then
-    verified_targets+=("$tname"); target_urls["$tname"]="${urls[*]}"
-    echo "  VERIFIED (${#flks[@]} files, hashes match)"
-  else
-    echo "  target $tname NOT verified - not counted, files left in place for forensics"
-  fi
+  run_target "$tprov" "$tname" "$tcred" "$tbase" &
+  tpids+=($!); tnames+=("$tname")
 done <<< "${EXT_TARGETS:-}"
+for pid in "${tpids[@]}"; do wait "$pid" || true; done
+for tname in "${tnames[@]}"; do
+  if [ -f "res/$tname.ok" ]; then verified_targets+=("$tname"); target_urls["$tname"]="$(cat "res/$tname.urls")"; fi
+done
 
 echo "verified targets: ${#verified_targets[@]} (${verified_targets[*]:-none})"
 if [ "${#verified_targets[@]}" -lt "$MIN_COPIES" ]; then

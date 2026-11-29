@@ -207,7 +207,12 @@ jobs:
             SEGQ=""; for q in $QS; do case "$q" in 144|240|360|480|720) SEGQ="$SEGQ $q" ;; 1080) [ "$FIT1080" = 1 ] && SEGQ="$SEGQ 1080" ;; esac; done
             SEGQ="${SEGQ# }"
             if [ -n "$SEGQ" ]; then
-              NSEG=$(( (SRC_DUR + 479) / 480 )); [ "${PAR_TEST:-}" = 1 ] && NSEG=4; [ "$NSEG" -le 14 ] || NSEG=14; [ "$NSEG" -ge 2 ] || NSEG=2
+              NSEG=$(( (SRC_DUR + 479) / 480 ))
+              # fair share of the ~20 free concurrent jobs: films fetching right now split 18 slots (each film also holds its own fetch job)
+              NF="$(gh run list -R "$GITHUB_REPOSITORY" -w fetch.yml -s in_progress -L 30 --json databaseId -q 'length' 2>/dev/null || echo 1)"; case "$NF" in ''|*[!0-9]*) NF=1 ;; esac; [ "$NF" -ge 1 ] || NF=1
+              CAP=$(( (18 - NF) / NF )); [ "$CAP" -le 14 ] || CAP=14; [ "$CAP" -ge 2 ] || CAP=2
+              echo "films fetching now: $NF, slice cap per film: $CAP"
+              [ "$NSEG" -le "$CAP" ] || NSEG="$CAP"; [ "${PAR_TEST:-}" = 1 ] && NSEG=4; [ "$NSEG" -ge 2 ] || NSEG=2
               SL=$(( (SRC_DUR + NSEG - 1) / NSEG ))
               SBR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$SBR" -ge 300000 ] || SBR=300000; [ "$SBR" -le 8000000 ] || SBR=8000000
               TAGP="part-$VID"; gh release delete "$TAGP" --cleanup-tag -y >/dev/null 2>&1 || true
@@ -324,15 +329,16 @@ jobs:
           echo "::add-mask::$K"
           hm() { python3 -c 'import hmac,hashlib,sys; print(hmac.new(bytes.fromhex(sys.argv[1]), sys.argv[2].encode(), hashlib.sha256).hexdigest())' "$K" "$1"; }
 
-          for f in "${files[@]}"; do
-            n="${f%.mp4}"
-            fk="$(hm "k|$n")"
-            iv="$(hm "i|$n" | cut -c1-32)"
+          enc_one() { # encrypt + full verify one file, then drop the plaintext
+            local f="$1" n fk iv; n="${f%.mp4}"
+            fk="$(hm "k|$n")"; iv="$(hm "i|$n" | cut -c1-32)"
             openssl enc -aes-256-ctr -K "$fk" -iv "$iv" -in "$f" -out "$n.flk"
             # تحقق كامل قبل أي مسح: الملف المشفّر لازم يتفك لنفس الأصل بالظبط
-            openssl enc -d -aes-256-ctr -K "$fk" -iv "$iv" -in "$n.flk" | cmp -s - "$f" || { echo "verify failed for $n"; exit 1; }
+            openssl enc -d -aes-256-ctr -K "$fk" -iv "$iv" -in "$n.flk" | cmp -s - "$f" || { echo "verify failed for $n"; return 1; }
             rm -f "$f"
-          done
+          }
+          epids=(); for f in "${files[@]}"; do enc_one "$f" & epids+=($!); done
+          for pid in "${epids[@]}"; do wait "$pid" || { echo "encryption failed"; exit 1; }; done
 
           printf '%s' "$K" | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' \
             | openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/flk-pub.pem" \

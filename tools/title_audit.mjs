@@ -1,6 +1,6 @@
 // tools/title_audit.mjs - post-publish self-check. Every title must have the full schema, sit in a valid home section,
 // and must not carry stale GitHub-release mirror urls. Auto-fixes what TMDb can derive; alerts (config/alerts) for the rest.
-import { fsToken, fsClient, strField, intField, sv } from './fs.mjs';
+import { fsToken, fsClient, strField, intField, sv, sealDec } from './fs.mjs';
 import { makeTmdb, castFor, arr } from './actors.mjs';
 import { iv } from './fs.mjs';
 import { schemaFields, missingTitleFields } from './schema.mjs';
@@ -54,6 +54,32 @@ try {
   // the newest message is from the admin and nothing (system ack or reply) followed it for 20+ minutes
   if (rows[0] && rows[0].from === 'admin' && Date.now() - rows[0].at > 20 * 60_000) alerts.push('رسالة دعم لسه من غير رد بقالها أكتر من 20 دقيقة (فحص الدردشة)');
 } catch (e) { alerts.push('تعذر فحص دردشة الدعم: ' + e.message); }
+// rules drift probe: the public (unauthenticated) reads the app needs must work; a rolled-back ruleset shows up as 403 here
+for (const [path, what] of [['actors/230737', 'actors'], ['config/app', 'config/app']]) {
+  try {
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/${path}`);
+    if (path.startsWith('actors') && r.status === 404) continue;   // doc may not exist; 404 means rules allowed the read
+    if (r.status === 403) alerts.push(`قواعد Firestore المنشورة بتمنع قراءة ${what} (ممكن نسخة قديمة اترجّعت): انشر firestore.rules من المصدر`);
+  } catch (e) { console.error('rules probe', e.message); }
+}
+// ad gate health: the sealed config/support link must answer, because the app gate has no timed bypass
+try {
+  if (process.env.SEAL_KEY) {
+    const sd = await fs.getDoc('config/support');
+    const cfg = sd && strField(sd, '_c') ? sealDec(process.env.SEAL_KEY, 'support', strField(sd, '_c')) : null;
+    if (cfg && cfg.enabled) {
+      const urls = (cfg.links || []).map((l) => l.url).filter(Boolean);
+      if (!urls.length) alerts.push('بوابة الإعلان مفعّلة بدون أي رابط');
+      for (const u of urls) {
+        let ok = false;
+        for (let i = 0; i < 2 && !ok; i++) {
+          try { const r = await fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(15000) }); ok = r.status < 500 && r.status !== 404 && r.status !== 410; } catch { /* retry */ }
+        }
+        if (!ok) alerts.push('رابط الإعلان مش بيرد: المشاهدين هيفضلوا على التحميل لحد ما يرجع أو تقفل بوابة الإعلانات من لوحة الأدمن');
+      }
+    }
+  }
+} catch (e) { console.error('ad health', e.message); }
 console.log(`audited ${titles.length} titles, fixed ${fixed}, alerts ${alerts.length}`);
 if (alerts.length) {
   const cur = await fs.getDoc('config/alerts').catch(() => null);

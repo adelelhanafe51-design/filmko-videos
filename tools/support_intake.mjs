@@ -1,6 +1,7 @@
 // tools/support_intake.mjs - support chat intake: kind=match|confirm, msg_id.
 // Reads adminsupport/main/msgs/<msg_id>, processes, replies sealed, manages pqueue.
 // Env: FIREBASE_SA (json), SEAL_KEY (base64 32-byte AES key).
+import { castFor, arr } from './actors.mjs';
 import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from './fs.mjs';
 
 const KIND = process.argv[2];
@@ -212,6 +213,12 @@ if (!attached) {
   if (card.poster) tFields.poster = sv(card.poster);
   // القصة دايمًا بالعربي من TMDb (لو مفيش نص عربي بنسيبها فاضية)
   try { const ar = await tmdb(card.type === 'tv' ? `/tv/${tmdbId}` : `/movie/${tmdbId}`, { language: 'ar' }); if (ar.overview) tFields.story = sv(ar.overview); } catch { /* optional */ }
+  try {
+    const mk = (path, params = {}) => tmdb(path, params);
+    const cr = await castFor(mk, fs, card.type === 'tv' ? 'tv' : 'movie', tmdbId);
+    if (cr.cast.length) { tFields.cast = arr(cr.cast, sv); tFields.castIds = arr(cr.ids, iv); }
+    if (cr.fallbacks.length) console.log('actor name fallback to original:', cr.fallbacks.join(', '));
+  } catch (e) { console.error('cast skipped:', e.message); }
   await fs.patchDoc(`titles/${titleId}`, tFields);
   console.log(`title doc titles/${titleId} written (rd=${rdFull || 'none'})`);
 } else console.log(`attached to existing titles/${titleId}`);

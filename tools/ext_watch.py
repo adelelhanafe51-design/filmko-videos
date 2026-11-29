@@ -43,6 +43,20 @@ def main():
         for i in ids_of(td): work.setdefault(i, (tid, ""))
         for ed in docs(base + f"/titles/{tid}/episodes", t):
             for i in ids_of(ed): work.setdefault(i, (tid, f"titles/{tid}/episodes/" + ed["name"].split("/")[-1]))
+    # server-owned queue jobs: fetch finished ok -> publish even if no phone linked the title (phone-independent)
+    try:
+        for pd in docs(base + "/pjstatus", t):
+            f = pd.get("fields", {}); item = pd["name"].split("/")[-1]
+            if f.get("stage", {}).get("stringValue") != "fetch" or f.get("state", {}).get("stringValue") != "ok": continue
+            jid = f.get("jobId", {}).get("stringValue", "")
+            if not jid: continue
+            jd = fs(base + "/pqueue/" + jid, t)
+            jf = jd.get("fields", {}) if jd else {}
+            if jf.get("owner", {}).get("stringValue") != "server": continue
+            tid = jf.get("titleId", {}).get("stringValue", "")
+            if tid: work.setdefault(item, (tid, f.get("docPath", {}).get("stringValue", "")))
+    except Exception as e:
+        print("pqueue scan skipped:", e)
     print("candidates:", sorted(work))
     runs = json.loads(gh("run", "list", "-R", REPO, "-w", "publish_ext.yml", "-L", "100", "--json", "displayTitle,status,conclusion").stdout or "[]")
     for vid, (tid, path) in sorted(work.items()):

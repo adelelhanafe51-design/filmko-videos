@@ -2,6 +2,7 @@
 // Reads adminsupport/main/msgs/<msg_id>, processes, replies sealed, manages pqueue.
 // Env: FIREBASE_SA (json), SEAL_KEY (base64 32-byte AES key).
 import { castFor, arr } from './actors.mjs';
+import { schemaFields } from './schema.mjs';
 import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from './fs.mjs';
 
 const KIND = process.argv[2];
@@ -212,6 +213,7 @@ if (!attached) {
   if (year) tFields.year = sv(year);
   if (rdFull && rdFull.slice(0, 4) === year) tFields.rd = sv(rdFull);
   if (card.poster) tFields.poster = sv(card.poster);
+  try { Object.assign(tFields, await schemaFields((path, params = {}) => tmdb(path, params), type, tmdbId)); } catch (e) { console.error('schema fields skipped:', e.message); }
   // القصة دايمًا بالعربي من TMDb (لو مفيش نص عربي بنسيبها فاضية)
   try { const ar = await tmdb(card.type === 'tv' ? `/tv/${tmdbId}` : `/movie/${tmdbId}`, { language: 'ar' }); if (ar.overview) tFields.story = sv(ar.overview); } catch { /* optional */ }
   try {

@@ -241,8 +241,9 @@ echo "Firestore updated: $TARGET_DOC vkeys/$ID vmirrors/$ID"
 
 # ---- delete from GitHub ONLY now (primary + every mirror repo) ----
 for f in "${flks[@]}" "$ID.key" "$ID.mirrors.json"; do
-  gh release delete-asset "$TAG" "$f" -R "$REPO" -y || true
+  gh release delete-asset "$TAG" "$f" -R "$REPO" -y >/dev/null 2>&1 &
 done
+wait || true
 gh release delete "$TAG" -R "$REPO" -y --cleanup-tag || true
 if [ -n "${MIRROR_REPOS:-}" ]; then
   while IFS='=' read -r mr mt; do

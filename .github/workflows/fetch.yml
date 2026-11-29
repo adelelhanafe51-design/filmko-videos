@@ -97,8 +97,7 @@ jobs:
           #    نلف على كل المصادر (الرابط الأساسي + المرايا): مصدر بطيء أو ميت نسيبه ونكمل على اللي بعده.
           dl_aria() { # $1 = url
             local u="$1" chk
-            for chk in true false; do
-              [ "$chk" = false ] && echo "verified TLS failed - fallback: skip certificate verification (user-approved)"
+            for chk in true; do
               aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 \
                 --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 \
                 --check-certificate=$chk ${REFERER:+--referer="$REFERER"} \
@@ -123,8 +122,7 @@ jobs:
             while IFS= read -r u; do
               [ -n "$u" ] || continue
               rm -f work/page.mkv work/page.mp4 work/page.webm
-              if "$HOME/.local/bin/yt-dlp" --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u" \
-                || { echo "yt-dlp fallback: skip certificate verification (user-approved)"; "$HOME/.local/bin/yt-dlp" --no-check-certificate --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u"; }; then
+              if "$HOME/.local/bin/yt-dlp" --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u"; then
                 ls work/page.* >/dev/null 2>&1 && break
               fi
             done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")

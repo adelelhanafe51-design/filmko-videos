@@ -27,6 +27,7 @@ on:
         required: false
 permissions:
   contents: write
+  actions: write
 concurrency:
   group: fetch-${{ inputs.id }}
   cancel-in-progress: false
@@ -181,12 +182,13 @@ jobs:
             case "$VB" in ''|*[!0-9]*) VB="$(ffprobe -v error -show_entries format=bit_rate -of csv=p=0 "$SRC" | head -n1)";; esac
             case "$VB" in ''|*[!0-9]*) VB=99999999 ;; esac
             case "$VL" in ''|*[!0-9]*) VL=99 ;; esac
-            if [ "$VC" = "h264" ] && [ "$VP" = "yuv420p" ] && [ "$W" -le 1920 ] && [ "$VL" -le 42 ] && [ "$VB" -le 9000000 ] && { [ "$VPR" = "High" ] || [ "$VPR" = "Main" ] || [ "$VPR" = "Baseline" ] || [ "$VPR" = "Constrained Baseline" ]; }; then
+            FIT1080=0; if [ "$SRC_DUR" -gt 0 ] && [ $(( (VB + 128000) * SRC_DUR / 8 )) -gt 1900000000 ]; then FIT1080=1; echo "1080 remux would exceed ~1.9GB: encoding 1080 once at a fitted bitrate (no wasted remux)"; fi
+            if [ "$FIT1080" = 0 ] && [ "$VC" = "h264" ] && [ "$VP" = "yuv420p" ] && [ "$W" -le 1920 ] && [ "$VL" -le 42 ] && [ "$VB" -le 9000000 ] && { [ "$VPR" = "High" ] || [ "$VPR" = "Main" ] || [ "$VPR" = "Baseline" ] || [ "$VPR" = "Constrained Baseline" ]; }; then
               echo "fast path: 1080 remux (copy video, $VPR L$VL, ${VB}bps)"
               if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
             else echo "1080 re-encode needed (codec=$VC pix=$VP profile=$VPR level=$VL bitrate=$VB)"; fi
           ;; esac
-          SMALL=""; for q in $QS; do case "$q" in 144|240|360|480) SMALL="$SMALL $q" ;; esac; done
+          SMALL=""; for q in $QS; do case "$q" in 144|240|360|480|720) SMALL="$SMALL $q" ;; esac; done
           NS=$(echo $SMALL | wc -w)
           if [ "$NS" -ge 2 ]; then
             FC="[0:v:0]split=$NS"; i=0; for q in $SMALL; do FC="$FC[s$i]"; i=$((i+1)); done; FC="$FC"
@@ -199,6 +201,10 @@ jobs:
           for q in $QS; do
             out="work/$VID-$q.mp4"
             if [ -s "$out" ]; then echo "$q already produced (fast path)"
+            elif [ "$q" = "1080" ] && [ "${FIT1080:-0}" = 1 ] && [ "${SRC_DUR:-0}" -gt 0 ]; then
+              BR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+                || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
             elif [ "$q" = "2160" ]; then
               ffmpeg -nostdin -loglevel error -y -i work/src.bin -c:v copy -c:a aac -b:a 160k -movflags +faststart "$out" \
                 || ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
@@ -291,6 +297,8 @@ jobs:
 
             gh release create "$TAG" ./*.flk "./$ID.key" "./$ID.mirrors.json" --title "$VID" --notes "filmko video"
             pjstatus fetch ok
+            # لا نستنى جدولة GitHub (ممكن تتأخر لساعة): نشغّل النشر فورًا
+            gh workflow run ext_watch.yml -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && echo "publish dispatched" || echo "publish dispatch skipped (cron will pick it up)"
           else
             echo "encryption key (flk-pub.pem) is missing: refusing to publish a plain video. Enable encryption in the app first."
             pjstatus fetch failed unknown "مفتاح التشفير مش متظبط"

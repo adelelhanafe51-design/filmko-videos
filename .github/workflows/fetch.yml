@@ -25,6 +25,9 @@ on:
       referer:
         description: Referer header for protected links (optional)
         required: false
+      parallel_test:
+        description: "1 = force the parallel 1080 encode path (testing only)"
+        required: false
 permissions:
   contents: write
   actions: write
@@ -38,6 +41,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       URL: ${{ inputs.url }}
+      IN_URL: ${{ inputs.url }}
+      PAR_TEST: ${{ inputs.parallel_test }}
       VID: ${{ inputs.id }}
       JOB_ID: ${{ inputs.job_id }}
       ITEM_ID: ${{ inputs.item_id }}
@@ -175,6 +180,7 @@ jobs:
             local d; d="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null | head -n1 | cut -d. -f1)"; d="${d:-0}"
             [ "$SRC_DUR" -gt 0 ] && [ "$d" -gt 0 ] && [ $(( (d - SRC_DUR) * (d - SRC_DUR) * 2500 )) -le $(( SRC_DUR * SRC_DUR )) ]
           }
+          PAR1080=0; FIT1080=0
           case " $QS " in *" 1080 "*)
             VINFO="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,profile,level,bit_rate -of default=nw=1 "$SRC" 2>/dev/null)"
             vget() { printf '%s\n' "$VINFO" | sed -n "s/^$1=//p" | head -n1; }
@@ -182,7 +188,14 @@ jobs:
             case "$VB" in ''|*[!0-9]*) VB="$(ffprobe -v error -show_entries format=bit_rate -of csv=p=0 "$SRC" | head -n1)";; esac
             case "$VB" in ''|*[!0-9]*) VB=99999999 ;; esac
             case "$VL" in ''|*[!0-9]*) VL=99 ;; esac
-            FIT1080=0; if [ "$SRC_DUR" -gt 0 ] && [ $(( (VB + 128000) * SRC_DUR / 8 )) -gt 1900000000 ]; then FIT1080=1; echo "1080 remux would exceed ~1.9GB: encoding 1080 once at a fitted bitrate (no wasted remux)"; fi
+            FIT1080=0; if { [ "$SRC_DUR" -gt 0 ] && [ $(( (VB + 128000) * SRC_DUR / 8 )) -gt 1900000000 ]; } || [ "${PAR_TEST:-}" = 1 ]; then FIT1080=1; echo "1080 remux would exceed ~1.9GB: encoding 1080 once at a fitted bitrate (no wasted remux)"; fi
+            if [ "$FIT1080" = 1 ]; then
+              # ثاني runner بيعمل 1080 بالتوازي مع الجودات الصغيرة (الرابط ما بيتبعتش كمدخل لو جاي من الطابور المختوم)
+              pargs=(-f id="$VID" -f referer="${REFERER:-}")
+              if [ -n "${IN_URL:-}" ]; then pargs+=(-f url="$IN_URL"); else pargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
+              [ -n "${SOURCES:-}" ] && pargs+=(-f sources="$SOURCES")
+              if gh workflow run encode_part.yml -R "$GITHUB_REPOSITORY" "${pargs[@]}"; then PAR1080=1; echo "parallel 1080 encode dispatched (second runner)"; else echo "parallel dispatch failed, 1080 will be encoded here"; fi
+            fi
             if [ "$FIT1080" = 0 ] && [ "$VC" = "h264" ] && [ "$VP" = "yuv420p" ] && [ "$W" -le 1920 ] && [ "$VL" -le 42 ] && [ "$VB" -le 9000000 ] && { [ "$VPR" = "High" ] || [ "$VPR" = "Main" ] || [ "$VPR" = "Baseline" ] || [ "$VPR" = "Constrained Baseline" ]; }; then
               echo "fast path: 1080 remux (copy video, $VPR L$VL, ${VB}bps)"
               if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
@@ -199,10 +212,11 @@ jobs:
             else echo "single-pass failed, falling back to per-quality encode"; for q in $SMALL; do rm -f "work/$VID-$q.mp4"; done; fi
           fi
           for q in $QS; do
+            [ "$q" = 1080 ] && [ "${PAR1080:-0}" = 1 ] && continue
             out="work/$VID-$q.mp4"
             if [ -s "$out" ]; then echo "$q already produced (fast path)"
             elif [ "$q" = "1080" ] && [ "${FIT1080:-0}" = 1 ] && [ "${SRC_DUR:-0}" -gt 0 ]; then
-              BR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000
+              BR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000; [ "$BR" -le 8000000 ] || BR=8000000
               ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
                 || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
             elif [ "$q" = "2160" ]; then
@@ -227,6 +241,25 @@ jobs:
               if [ "$S" -gt 2147483648 ]; then echo "$q still larger than 2GB, skipped"; rm -f "$out"; fi
             fi
           done
+          if [ "${PAR1080:-0}" = 1 ]; then
+            echo "T_WAIT_PART $(date -u +%H:%M:%S)"
+            got1080=0; w0=$(date +%s)
+            while [ $(( $(date +%s) - w0 )) -lt 4500 ]; do
+              if gh release view "part-$VID" --json assets -q '.assets[].name' 2>/dev/null | grep -qx 'done.txt'; then
+                if gh release download "part-$VID" -p "$VID-1080.mp4" -D work --clobber && fast_ok "work/$VID-1080.mp4"; then got1080=1; fi
+                break
+              fi
+              if gh run list -R "$GITHUB_REPOSITORY" -w encode_part.yml -L 20 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-part '"$VID"'$"))|.conclusion' 2>/dev/null | grep -qx failure; then echo "parallel part run failed"; break; fi
+              sleep 20
+            done
+            if [ "$got1080" != 1 ]; then
+              echo "parallel 1080 not available: encoding 1080 here"
+              rm -f "work/$VID-1080.mp4"
+              BR=$(( (1850000000 * 8 / ${SRC_DUR:-1}) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000; [ "$BR" -le 8000000 ] || BR=8000000
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf 1080)" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" || { echo "quality 1080 failed, skipped"; rm -f "work/$VID-1080.mp4"; }
+            fi
+            gh release delete "part-$VID" --cleanup-tag -y >/dev/null 2>&1 || true
+          fi
           rm -f work/src.bin
           echo "T_CONVERT_DONE $(date -u +%H:%M:%S)"
           pjstatus fetch running encrypt_upload "التحويل خلص، جاري التشفير والرفع"

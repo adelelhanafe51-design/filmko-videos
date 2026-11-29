@@ -166,9 +166,40 @@ jobs:
               if [ "$H" -le "$q" ]; then echo "scale=-2:-2"; else echo "scale=-2:$q"; fi
             fi
           }
+          # ---- مسار سريع (بيتجرّب الأول، وأي فشل بيرجع للمسار القديم تحت لنفس الجودة) ----
+          # (أ) 1080: لو المصدر H.264 8-بت متوافق وبمعدل بت معقول، بنعمل remux بدون إعادة ترميز (الصوت AAC زي الأول)
+          # (ب) الجودات الصغيرة (144-480): فك ترميز واحد وكذا خرج في مرة واحدة بدل ما كل جودة تفك المصدر لوحدها
+          SRC_DUR="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC" | head -n1 | cut -d. -f1)"; SRC_DUR="${SRC_DUR:-0}"
+          fast_ok() { # $1 = ملف ناتج: مدته قريبة من المصدر (فرق <= 2%)
+            local d; d="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null | head -n1 | cut -d. -f1)"; d="${d:-0}"
+            [ "$SRC_DUR" -gt 0 ] && [ "$d" -gt 0 ] && [ $(( (d - SRC_DUR) * (d - SRC_DUR) * 2500 )) -le $(( SRC_DUR * SRC_DUR )) ]
+          }
+          case " $QS " in *" 1080 "*)
+            VINFO="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,profile,level,bit_rate -of default=nw=1 "$SRC" 2>/dev/null)"
+            vget() { printf '%s\n' "$VINFO" | sed -n "s/^$1=//p" | head -n1; }
+            VC="$(vget codec_name)"; VP="$(vget pix_fmt)"; VPR="$(vget profile)"; VL="$(vget level)"; VB="$(vget bit_rate)"
+            case "$VB" in ''|*[!0-9]*) VB="$(ffprobe -v error -show_entries format=bit_rate -of csv=p=0 "$SRC" | head -n1)";; esac
+            case "$VB" in ''|*[!0-9]*) VB=99999999 ;; esac
+            case "$VL" in ''|*[!0-9]*) VL=99 ;; esac
+            if [ "$VC" = "h264" ] && [ "$VP" = "yuv420p" ] && [ "$W" -le 1920 ] && [ "$VL" -le 42 ] && [ "$VB" -le 9000000 ] && { [ "$VPR" = "High" ] || [ "$VPR" = "Main" ] || [ "$VPR" = "Baseline" ] || [ "$VPR" = "Constrained Baseline" ]; }; then
+              echo "fast path: 1080 remux (copy video, $VPR L$VL, ${VB}bps)"
+              if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
+            else echo "1080 re-encode needed (codec=$VC pix=$VP profile=$VPR level=$VL bitrate=$VB)"; fi
+          ;; esac
+          SMALL=""; for q in $QS; do case "$q" in 144|240|360|480) SMALL="$SMALL $q" ;; esac; done
+          NS=$(echo $SMALL | wc -w)
+          if [ "$NS" -ge 2 ]; then
+            FC="[0:v:0]split=$NS"; i=0; for q in $SMALL; do FC="$FC[s$i]"; i=$((i+1)); done; FC="$FC"
+            i=0; ARGS=(); for q in $SMALL; do FC="$FC;[s$i]$(sf "$q")[v$i]"; ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.mp4"); i=$((i+1)); done
+            echo "fast path: one decode for:$SMALL"
+            if ffmpeg -nostdin -loglevel error -y -i work/src.bin -filter_complex "$FC" "${ARGS[@]}"; then
+              for q in $SMALL; do fast_ok "work/$VID-$q.mp4" || { echo "quality $q mismatch, will re-encode"; rm -f "work/$VID-$q.mp4"; }; done
+            else echo "single-pass failed, falling back to per-quality encode"; for q in $SMALL; do rm -f "work/$VID-$q.mp4"; done; fi
+          fi
           for q in $QS; do
             out="work/$VID-$q.mp4"
-            if [ "$q" = "2160" ]; then
+            if [ -s "$out" ]; then echo "$q already produced (fast path)"
+            elif [ "$q" = "2160" ]; then
               ffmpeg -nostdin -loglevel error -y -i work/src.bin -c:v copy -c:a aac -b:a 160k -movflags +faststart "$out" \
                 || ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
                 || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }

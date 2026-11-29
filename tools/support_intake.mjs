@@ -105,7 +105,7 @@ const globalSeason = (() => { const m = beforeLink.match(/(?:الموسم|موس
 
 if (KIND === 'match') {
   let card = null;
-  if (hint) {
+  if (hint || links.length) {
     const pick = (r) => ({
       tmdbId: r.id,
       type: r.media_type === 'tv' ? 'tv' : 'movie',
@@ -115,18 +115,30 @@ if (KIND === 'match') {
       rd: String(r.release_date || r.first_air_date || '').slice(0, 10),
     });
     const search = async (q) => {
-      const res = await tmdb('/search/multi', { query: q, include_adult: 'false' });
-      let hits = (res.results || []).filter((r) => r.media_type === 'movie' || r.media_type === 'tv');
+      let hits = [];
+      for (const language of ['ar', 'en-US']) {
+        const res = await tmdb('/search/multi', { query: q, include_adult: 'false', language });
+        for (const r of (res.results || [])) if ((r.media_type === 'movie' || r.media_type === 'tv') && !hits.some((h) => h.id === r.id)) hits.push(r);
+        if (hits.length) break;
+      }
       if (wantYear) {
         const same = hits.filter((r) => String(r.release_date || r.first_air_date || '').slice(0, 4) === wantYear);
         if (same.length) hits = [...same, ...hits.filter((r) => !same.includes(r))];
       }
       return hits;
     };
-    let hits = await search(hint);
-    if (!hits.length) {
-      const short = hint.split(' ').slice(0, 3).join(' ');
-      if (short && short !== hint) hits = await search(short);
+    // query candidates: typed name (without the word film/series), Arabic spelling variants, then the file name of the link
+    const clean = (t) => t.replace(/(^|\s)(فيلم|مسلسل|film|movie|series)(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim();
+    const variants = (t) => { const o = new Set([t]); o.add(t.replace(/إيه|ايه|أيه/g, 'اية')); o.add(t.replace(/\bعلى\b/g, 'علي')); o.add(t.replace(/\bعلى\b/g, 'علية')); o.add(t.replace(/\bعلى\b/g, 'علي').replace(/إيه|ايه/g, 'اية')); o.add(t.replace(/[إأآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة\b/g, 'ه')); return [...o]; };
+    const fromFile = (u) => { let f = ''; try { f = decodeURIComponent(new URL(u).pathname.split('/').pop() || ''); } catch { return ''; } f = f.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[._\-+]+/g, ' ').replace(/\b(19|20)\d{2}\b.*$/, '').replace(/\b(480p|720p|1080p|2160p|hd|web[ -]?dl|webrip|bluray|x264|x265|hevc|h264)\b.*$/i, '').replace(/\s+/g, ' ').trim(); return f; };
+    const qs = []; const base = clean(hint);
+    if (base) for (const v of variants(base)) qs.push(v);
+    for (const u of links) { const f = fromFile(u); if (f) { qs.push(f); const lat = f.replace(/\bEl\b/gi, '').replace(/\s+/g, ' ').trim(); if (lat !== f) qs.push(lat); } }
+    let hits = [];
+    for (const q of [...new Set(qs.filter(Boolean))]) { hits = await search(q); if (hits.length) { console.log(`match: query "${q}" -> ${hits.length} hit(s)`); break; } }
+    if (!hits.length && base) {
+      const short = base.split(' ').slice(0, 3).join(' ');
+      if (short && short !== base) hits = await search(short);
     }
     if (hits.length) {
       card = { cid: newId('c'), ...pick(hits[0]), alts: hits.slice(1, 3).map(pick), links: links.map((u, i) => ({ s: linkHints[i].s || globalSeason, e: linkHints[i].e, u, n: linkHints[i].n })) };

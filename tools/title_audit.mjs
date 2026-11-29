@@ -1,0 +1,43 @@
+// tools/title_audit.mjs - post-publish self-check. Every title must have the full schema, sit in a valid home section,
+// and must not carry stale GitHub-release mirror urls. Auto-fixes what TMDb can derive; alerts (config/alerts) for the rest.
+import { fsToken, fsClient, strField, intField, sv } from './fs.mjs';
+import { makeTmdb } from './actors.mjs';
+import { schemaFields, missingTitleFields } from './schema.mjs';
+const { token, project } = await fsToken(process.env.FIREBASE_SA);
+const fs = fsClient(token, project);
+const kd = await fs.getDoc('secrets/tmdb');
+const tmdb = makeTmdb(strField(kd, 'key') || strField(kd, 'api_key') || strField(kd, 'v3'));
+const alerts = []; let fixed = 0;
+const titles = await fs.listDocs('titles', 300);
+for (const d of titles) {
+  const id = d.name.split('/').pop(); let f = d.fields || {};
+  let miss = missingTitleFields(f);
+  if (miss.length) {
+    const tid = intField(d, 'tmdbId');
+    if (tid) {
+      try {
+        const sf = await schemaFields(tmdb, strField(d, 'type') === 'series' ? 'tv' : 'movie', tid);
+        const patch = {}; for (const k of miss.map((m) => m.replace(/\(.*/, ''))) if (sf[k] && (!(k in f) || k === 'section')) patch[k] = sf[k];
+        if (!('createdAt' in f)) patch.createdAt = { integerValue: String(Date.now()) };
+        if (!('published' in f)) patch.published = { booleanValue: false };
+        if (Object.keys(patch).length) { await fs.patchDoc(`titles/${id}`, patch); fixed++; console.log(`fixed ${id}: ${Object.keys(patch).join(',')}`); }
+        f = { ...f, ...patch }; miss = missingTitleFields(f);
+      } catch (e) { console.error(`autofix ${id} failed: ${e.message}`); }
+    }
+    if (miss.length) alerts.push(`عنوان «${strField(d, 'name') || id}» ناقص: ${miss.join(', ')}`);
+  }
+  if (f.published?.booleanValue) {
+    const vm = await fs.getDoc(`vmirrors/${id}`).catch(() => null);
+    const s = JSON.stringify(vm?.fields || {});
+    if (/github\.com\/[^"]*\/releases\/download/.test(s)) alerts.push(`«${strField(d, 'name') || id}»: مرايا قديمة على GitHub في vmirrors`);
+  }
+}
+console.log(`audited ${titles.length} titles, fixed ${fixed}, alerts ${alerts.length}`);
+if (alerts.length) {
+  const cur = await fs.getDoc('config/alerts').catch(() => null);
+  let items = []; try { items = JSON.parse(strField(cur, 'items') || '[]'); } catch {}
+  items = items.filter((i) => !String(i.text).startsWith('[audit]'));
+  for (const a of alerts) items.push({ level: 'warn', text: `[audit] ${a}`, at: Date.now() });
+  await fs.patchDoc('config/alerts', { items: sv(JSON.stringify(items)) });
+  console.error(alerts.join('\n')); process.exit(1);
+}

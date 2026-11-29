@@ -22,3 +22,18 @@ export async function schemaFields(tmdb, type, tmdbId) {
   if (j.overview) f.story = sv(j.overview);
   return f;
 }
+
+// ---- validator: a title doc missing any of these is invisible or misfiled in the app ----
+export const SECTIONS = ['ar_movie', 'fo_movie', 'ar_series', 'fo_series'];
+export function missingTitleFields(fields) {
+  const f = fields || {}; const miss = [];
+  for (const k of ['name', 'type', 'createdAt', 'section', 'genre', 'country', 'language', 'rating', 'seasons', 'qrOff', 'dlOff', 'published']) if (!(k in f)) miss.push(k);
+  if (f.section?.stringValue && !SECTIONS.includes(f.section.stringValue)) miss.push('section(valid)');
+  if (f.type?.stringValue && f.section?.stringValue && !f.section.stringValue.endsWith(f.type.stringValue === 'series' ? '_series' : '_movie')) miss.push('section(matches type)');
+  if (f.name && !String(f.name.stringValue || '').trim()) miss.push('name(non-empty)');
+  return miss;
+}
+export function assertTitleComplete(fields, id = '?') {
+  const m = missingTitleFields(fields);
+  if (m.length) throw new Error(`incomplete title doc ${id}: ${m.join(', ')}`);
+}

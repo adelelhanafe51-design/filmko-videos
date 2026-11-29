@@ -2,7 +2,7 @@
 // Reads adminsupport/main/msgs/<msg_id>, processes, replies sealed, manages pqueue.
 // Env: FIREBASE_SA (json), SEAL_KEY (base64 32-byte AES key).
 import { castFor, arr } from './actors.mjs';
-import { schemaFields } from './schema.mjs';
+import { schemaFields, assertTitleComplete } from './schema.mjs';
 import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from './fs.mjs';
 
 const KIND = process.argv[2];
@@ -222,6 +222,7 @@ if (!attached) {
     if (cr.cast.length) { tFields.cast = arr(cr.cast, sv); tFields.castIds = arr(cr.ids, iv); }
     if (cr.fallbacks.length) console.log('actor name fallback to original:', cr.fallbacks.join(', '));
   } catch (e) { console.error('cast skipped:', e.message); }
+  assertTitleComplete(tFields, titleId); // never write a doc the app cannot show
   await fs.patchDoc(`titles/${titleId}`, tFields);
   console.log(`title doc titles/${titleId} written (rd=${rdFull || 'none'})`);
 } else console.log(`attached to existing titles/${titleId}`);

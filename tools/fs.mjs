@@ -38,6 +38,7 @@ export function fsClient(token, project) {
       return r.json();
     },
     async createDoc(collPath, docId, fields) {
+      if (collPath === 'titles') { const { assertTitleComplete } = await import('./schema.mjs'); assertTitleComplete(fields, docId); }
       const r = await fetch(`${base}/${collPath}?documentId=${encodeURIComponent(docId)}`, {
         method: 'POST', headers: H, body: JSON.stringify({ fields }),
       });

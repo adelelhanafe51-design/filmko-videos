@@ -85,7 +85,8 @@ for i in "${!flks[@]}"; do
   play["$q"]="flk://$ID/${flks[$i]}"
 done
 # merge mirror urls into mirrors json (urls[i] always pairs with flks[i] - never derive the key from the URL)
-cp "$ID.mirrors.json" mirrors_merged.json 2>/dev/null || echo '{}' > mirrors_merged.json
+# start empty: the GitHub mirror-repo urls in $ID.mirrors.json are deleted at cleanup below, so they must not be registered (they showed up as dead copies)
+echo '{}' > mirrors_merged.json
 for t in "${verified_targets[@]}"; do
   read -ra uu <<< "${target_urls[$t]}"
   for i in "${!flks[@]}"; do

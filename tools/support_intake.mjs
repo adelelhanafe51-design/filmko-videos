@@ -207,6 +207,7 @@ if (type === 'series' && (card.links || []).length && !card.stage) {
 if (!attached) {
   const tFields = {
     name: sv(tname), tmdbId: iv(Number(tmdbId)), type: sv(type), published: { booleanValue: false },
+    createdAt: iv(Date.now()), // the app lists titles with orderBy(createdAt): a doc without it never shows up
   };
   if (year) tFields.year = sv(year);
   if (rdFull && rdFull.slice(0, 4) === year) tFields.rd = sv(rdFull);

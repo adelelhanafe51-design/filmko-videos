@@ -105,6 +105,27 @@ const globalSeason = (() => { const m = beforeLink.match(/(?:الموسم|موس
 
 const clean0 = (t) => String(t || '').replace(/(^|\s)(فيلم|مسلسل|film|movie|series)(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim();
 if (KIND === 'match') {
+  // numbered pick: his message is only a number (optionally with link(s)) answering our nearest-titles list
+  const numM = text.replace(LINK_RE, ' ').trim().match(/^(?:رقم\s*)?([1-5])$/);
+  if (numM) {
+    const all = await fs.listDocs('adminsupport/main/msgs', 200);
+    const dec = [];
+    for (const d of all) { try { dec.push({ id: docId(d), from: strField(d, 'from'), at: intField(d, 'at') || 0, i: sealDec(SEAL, docId(d), strField(d, '_c')) }); } catch { /* skip */ } }
+    dec.sort((a, b) => b.at - a.at);
+    const lastC = dec.find((m) => m.from === 'assistant' && Array.isArray(m.i.cands) && m.i.cands.length);
+    const c = lastC && lastC.i.cands[+numM[1] - 1];
+    let useLinks = links;
+    if (!useLinks.length && lastC) { const prev = dec.find((m) => m.from === 'admin' && m.at < lastC.at && (String(m.i.text || '').match(LINK_RE) || []).length); useLinks = prev ? (String(prev.i.text).match(LINK_RE) || []).map((u) => u.replace(/[),.،؛]+$/, '')) : []; }
+    if (c && useLinks.length) {
+      const card = { cid: newId('c'), ...c, alts: [], links: useLinks.map((u) => ({ s: 0, e: 0, u, n: '' })) };
+      await postMsg('assistant', { text: 'تمام، اخترت: أكّد اللي تقصده:', card });
+      console.log(`pick: ${numM[1]} -> ${c.title}`);
+    } else {
+      await postMsg('assistant', { text: c ? 'ابعت اللينك مع الرقم.' : 'مفيش قايمة اختيارات قدامي، ابعت اسم الفيلم مع اللينك.' });
+    }
+    await setIdle();
+    process.exit(0);
+  }
   let card = null;
   if (hint || links.length) {
     const pick = (r) => ({
@@ -161,7 +182,7 @@ if (KIND === 'match') {
     } catch { /* optional */ }
     near = near.slice(0, 5);
     const lst = near.map((r, i) => `${i + 1}) ${r.title || r.name} (${String(r.release_date || r.first_air_date || '').slice(0, 4) || '؟'})`).join('\n');
-    await postMsg('assistant', { text: hint ? (near.length ? 'مش لاقي الاسم ده بالظبط. أقرب نتايج:\n' + lst + '\nابعتلي اسم الصحيح مع اللينك (أو رقمه وأنا هكمل).' : 'مش لاقي الاسم ده في TMDb - ابعتلي اسم الفيلم/المسلسل صح.') : 'ابعت اللينك ومعاه اسم الفيلم أو المسلسل.' });
+    await postMsg('assistant', { cands: near.map((r) => ({ tmdbId: r.id, type: r.media_type === 'tv' ? 'tv' : 'movie', title: r.original_language === 'ar' ? (r.original_title || r.original_name || r.title || r.name) : (r.title || r.name), year: String(r.release_date || r.first_air_date || '').slice(0, 4), poster: r.poster_path ? `https://image.tmdb.org/t/p/w500${r.poster_path}` : '', rd: String(r.release_date || r.first_air_date || '').slice(0, 10) })), text: hint ? (near.length ? 'مش لاقي الاسم ده بالظبط. أقرب نتايج:\n' + lst + '\nابعتلي اسم الصحيح مع اللينك (أو رقمه وأنا هكمل).' : 'مش لاقي الاسم ده في TMDb - ابعتلي اسم الفيلم/المسلسل صح.') : 'ابعت اللينك ومعاه اسم الفيلم أو المسلسل.' });
     console.log('match: no tmdb hit, asked for name');
   }
   await setIdle();

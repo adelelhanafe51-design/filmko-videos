@@ -36,3 +36,8 @@ jobs:
         env:
           SEAL_KEY: ${{ secrets.SEAL_KEY }}
         run: node tools/title_audit.mjs
+      - name: support chat sweep (answer messages the app could not dispatch)
+        if: always()
+        env:
+          SEAL_KEY: ${{ secrets.SEAL_KEY }}
+        run: node tools/support_sweep.mjs

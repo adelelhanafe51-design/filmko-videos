@@ -207,10 +207,10 @@ jobs:
             SEGQ=""; for q in $QS; do case "$q" in 144|240|360|480|720) SEGQ="$SEGQ $q" ;; 1080) [ "$FIT1080" = 1 ] && SEGQ="$SEGQ 1080" ;; esac; done
             SEGQ="${SEGQ# }"
             if [ -n "$SEGQ" ]; then
-              NSEG=$(( (SRC_DUR + 479) / 480 ))
+              NSEG=$(( (SRC_DUR + 239) / 240 ))
               # fair share of the ~20 free concurrent jobs: films fetching right now split 18 slots (each film also holds its own fetch job)
               NF="$(gh run list -R "$GITHUB_REPOSITORY" -w fetch.yml -s in_progress -L 30 --json databaseId -q 'length' 2>/dev/null || echo 1)"; case "$NF" in ''|*[!0-9]*) NF=1 ;; esac; [ "$NF" -ge 1 ] || NF=1
-              CAP=$(( (18 - NF) / NF )); [ "$CAP" -le 14 ] || CAP=14; [ "$CAP" -ge 2 ] || CAP=2
+              CAP=$(( (19 - NF) / NF )); [ "$CAP" -le 16 ] || CAP=16; [ "$CAP" -ge 2 ] || CAP=2
               echo "films fetching now: $NF, slice cap per film: $CAP"
               [ "$NSEG" -le "$CAP" ] || NSEG="$CAP"; [ "${PAR_TEST:-}" = 1 ] && NSEG=4; [ "$NSEG" -ge 2 ] || NSEG=2
               SL=$(( (SRC_DUR + NSEG - 1) / NSEG ))
@@ -241,13 +241,15 @@ jobs:
                 gh release download "$TAGP" -p 'seg-*.mp4' -D work/segs --clobber && echo "T_SEG_COLLECTED $(date -u +%H:%M:%S)" || segok=0
               fi
               if [ "$segok" = 1 ]; then
-                for q in $SEGQ; do
-                  : > "work/segs/list-$q.txt"; for ((si=0; si<NSEG; si++)); do [ -s "work/segs/seg-$q-$si.mp4" ] && echo "file 'seg-$q-$si.mp4'" >> "work/segs/list-$q.txt" || segok=0; done
-                  [ "$segok" = 1 ] || break
-                  ffmpeg -nostdin -loglevel error -y -f concat -safe 0 -i "work/segs/list-$q.txt" -c copy -movflags +faststart "work/$VID-$q.mp4" || segok=0
-                  [ "$segok" = 1 ] && { fast_ok "work/$VID-$q.mp4" && [ "$(stat -c %s "work/$VID-$q.mp4")" -le 2147483648 ] || { echo "merged $q failed checks"; segok=0; }; }
-                  [ "$segok" = 1 ] || break
-                done
+                mq() { # join one quality (parallel per quality)
+                  local q="$1" si
+                  : > "work/segs/list-$q.txt"
+                  for ((si=0; si<NSEG; si++)); do [ -s "work/segs/seg-$q-$si.mp4" ] && echo "file 'seg-$q-$si.mp4'" >> "work/segs/list-$q.txt" || return 1; done
+                  ffmpeg -nostdin -loglevel error -y -f concat -safe 0 -i "work/segs/list-$q.txt" -c copy -movflags +faststart "work/$VID-$q.mp4" || return 1
+                  fast_ok "work/$VID-$q.mp4" && [ "$(stat -c %s "work/$VID-$q.mp4")" -le 2147483648 ] || { echo "merged $q failed checks"; return 1; }
+                }
+                mpids=(); for q in $SEGQ; do mq "$q" & mpids+=($!); done
+                for pid in "${mpids[@]}"; do wait "$pid" || segok=0; done
               fi
               rm -rf work/segs
               gh release delete "$TAGP" --cleanup-tag -y >/dev/null 2>&1 || true

@@ -39,6 +39,7 @@ def provider(u):
         except Exception:
             return u
     if u.startswith("tg://"): return "telegram"
+    if u.startswith("mf://"): return "mediafire"
     if "pcloud" in h: return "pcloud"
     if "infomaniak" in h: return "kdrive"
     if "mediafire" in h: return "mediafire"
@@ -60,21 +61,28 @@ def resolve(u):
             return "https://api.telegram.org/file/bot" + t[1] + "/" + fp
         except Exception:
             return u
+    if u.startswith("mf://"):
+        t = targets().get("mediafire")
+        if not t:
+            return u
+        try:
+            em, aid, key, pw = t[1].split(":", 3)
+            import hashlib as _hl
+            sig = _hl.sha1((em + pw + aid + key).encode()).hexdigest()
+            qs = urllib.parse.urlencode({"email": em, "password": pw, "application_id": aid,
+                                         "signature": sig, "token_version": "1", "response_format": "json"})
+            j = json.load(urllib.request.urlopen(
+                "https://www.mediafire.com/api/1.5/user/get_session_token.php?" + qs, timeout=30))
+            st = j["response"]["session_token"]
+            j = json.load(urllib.request.urlopen(
+                "https://www.mediafire.com/api/1.5/file/get_links.php?link_type=direct_download&session_token="
+                + st + "&quick_key=" + u[5:] + "&response_format=json", timeout=30))
+            return j["response"]["links"][0]["direct_download"]
+        except Exception:
+            return u
     if provider(u) != "mediafire":
         return u
-    m = re.search(r"mediafire\.com/file/([a-z0-9]+)", u)
-    if not m:
-        return u
-    t = targets().get("mediafire")
-    if not t:
-        return u
-    try:
-        api = ("https://www.mediafire.com/api/1.5/file/get_links.php?link_type=normal_download&session_token="
-               + t[1] + "&quick_key=" + m.group(1) + "&response_format=json")
-        j = json.load(urllib.request.urlopen(api, timeout=30))
-        return j["response"]["links"][0]["normal_download"]
-    except Exception:
-        return u
+    return u
 def probe(u):
     """-> (alive, size). Ranged GET of 1 KB (counts as a download for Pixeldrain's expiry timer)."""
     u = resolve(u)

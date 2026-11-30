@@ -65,11 +65,32 @@ PY
         "https://api.telegram.org/bot$cred/sendDocument")" || return 1
       fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"; [ -n "$fid" ] || return 1
       printf '%s\n' "tg://$base/$fid" ;;
-    mediafire) # cred=session_token base=unused ; returns file page url (api normal_download resolved at probe time)
+    mediafire) # cred=email:app_id:api_key:password (password last, may contain colons) ; mf://<quickkey> ref, direct_download resolved at probe time
+      local mf_em mf_rest mf_aid mf_key mf_pw mf_sig mf_tok mf_ukey mf_i
+      mf_em="${cred%%:*}"; mf_rest="${cred#*:}"
+      mf_aid="${mf_rest%%:*}"; mf_rest="${mf_rest#*:}"
+      mf_key="${mf_rest%%:*}"; mf_pw="${mf_rest#*:}"
+      mf_sig="$(printf '%s%s%s%s' "$mf_em" "$mf_pw" "$mf_aid" "$mf_key" | openssl dgst -sha1 -hex | awk '{print $NF}')"
+      mf_tok="$(curl -sf --get "https://www.mediafire.com/api/1.5/user/get_session_token.php" \
+        --data-urlencode "email=$mf_em" --data-urlencode "password=$mf_pw" \
+        -d "application_id=$mf_aid" -d "signature=$mf_sig" -d "token_version=1" -d "response_format=json" \
+        | jq -r '.response.session_token // empty')"; [ -n "$mf_tok" ] || return 1
       resp="$(curl -sf --retry 2 --retry-delay 3 -F "Filedata=@$f" \
-        "https://www.mediafire.com/api/1.5/upload/simple.php?session_token=$cred")" || return 1
-      fid="$(printf '%s' "$resp" | sed -n 's:.*<key>\([^<]*\)</key>.*:\1:p' | head -1)"; [ -n "$fid" ] || return 1
-      printf '%s\n' "https://www.mediafire.com/file/$fid/$(basename "$f")" ;;
+        "https://www.mediafire.com/api/1.5/upload/simple.php?session_token=$mf_tok&response_format=json")" || return 1
+      mf_ukey="$(printf '%s' "$resp" | jq -r '.response.doupload.key // empty')"; [ -n "$mf_ukey" ] || return 1
+      fid=""
+      for mf_i in $(seq 1 15); do
+        fid="$(curl -sf "https://www.mediafire.com/api/1.5/upload/poll_upload.php?key=$mf_ukey&session_token=$mf_tok&response_format=json" \
+          | jq -r '.response.doupload.file.quickkey // empty')"
+        [ -n "$fid" ] && break
+        sleep 3
+      done
+      if [ -z "$fid" ]; then # poll lag fallback: root listing by name
+        fid="$(curl -sf "https://www.mediafire.com/api/1.5/folder/get_content.php?folder_key=myfiles&content_type=files&session_token=$mf_tok&response_format=json" \
+          | jq -r --arg n "$(basename "$f")" '[.response.folder_content.files // [] | .[] | select(.filename==$n)] | .[0].quickkey // empty')"
+      fi
+      [ -n "$fid" ] || return 1
+      printf '%s\n' "mf://$fid" ;;
     *) echo "unknown provider $prov" >&2; return 1 ;;
   esac
 }

@@ -59,6 +59,12 @@ PY
       resp="$(curl -sf --retry 2 --retry-delay 3 -F "file=@$f" -F "public_id=$pub" -F "timestamp=$ts" -F "api_key=$ck" -F "signature=$sig" \
         "https://api.cloudinary.com/v1_1/$base/raw/upload")" || return 1
       printf '%s\n' "$(printf '%s' "$resp" | jq -r '.secure_url // empty')" ;;
+    telegram) # cred=bot_token base=chat_id ; tg://<file_id> ref, resolved to a direct bot-api file url at probe time
+      [ "$(stat -c%s "$f")" -le 52428800 ] || { echo "telegram part >50MB" >&2; return 1; }
+      resp="$(curl -sf --retry 2 --retry-delay 3 -F "chat_id=$base" -F "document=@$f" \
+        "https://api.telegram.org/bot$cred/sendDocument")" || return 1
+      fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"; [ -n "$fid" ] || return 1
+      printf '%s\n' "tg://$base/$fid" ;;
     mediafire) # cred=session_token base=unused ; returns file page url (api normal_download resolved at probe time)
       resp="$(curl -sf --retry 2 --retry-delay 3 -F "Filedata=@$f" \
         "https://www.mediafire.com/api/1.5/upload/simple.php?session_token=$cred")" || return 1

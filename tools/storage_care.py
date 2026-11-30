@@ -24,6 +24,7 @@ def fsget(url, t):
     return json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + t})))
 def provider(u):
     h = urllib.parse.urlparse(u).netloc
+    if u.startswith("tg://"): return "telegram"
     if "pcloud" in h: return "pcloud"
     if "infomaniak" in h: return "kdrive"
     if "mediafire" in h: return "mediafire"
@@ -32,7 +33,19 @@ def provider(u):
 
 def resolve(u):
     """Resolve indirect provider URLs to a direct-download URL before probing.
-    mediafire file pages -> API normal_download link."""
+    mediafire file pages -> API normal_download link. tg://file_id -> bot-api file url."""
+    if u.startswith("tg://"):
+        t = targets().get("telegram")
+        if not t:
+            return u
+        try:
+            fid = u.rsplit("/", 1)[-1]
+            j = json.load(urllib.request.urlopen(
+                "https://api.telegram.org/bot" + t[1] + "/getFile?file_id=" + urllib.parse.quote(fid), timeout=30))
+            fp = j["result"]["file_path"]
+            return "https://api.telegram.org/file/bot" + t[1] + "/" + fp
+        except Exception:
+            return u
     if provider(u) != "mediafire":
         return u
     m = re.search(r"mediafire\.com/file/([a-z0-9]+)", u)

@@ -27,9 +27,6 @@ jobs:
           # حالة التخزين (من storage_usage.yml): الهدف الممتلئ تقريبًا بيتخطى في الرفع الجديد، والباقي بيكمل
           gh release download status -R "${GITHUB_REPOSITORY}" -p storage-status.json -O /tmp/st.json --clobber >/dev/null 2>&1 || echo '{}' > /tmp/st.json
           isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
-          # ملفات اتنقلت للتخزين الخارجي عن قصد (publish-ext): مترممهاش على جيت هب تاني
-          gh release download moved -R "${GITHUB_REPOSITORY}" -p moved.txt -O /tmp/moved.txt --clobber >/dev/null 2>&1 || : > /tmp/moved.txt
-          ismoved() { grep -qx "$1" /tmp/moved.txt 2>/dev/null; }
           REPO="${{ github.repository }}"
           # المرحلة 1 (ترميم): أي ملف مشفّر موجود على مرآة وناقص من الأساسي بيرجع للأساسي. بعدها المرحلة 2 بتوزّعه على الباقي (مرآة لمرآة)
           if [ -n "${MIRROR_REPOS:-}" ]; then
@@ -37,7 +34,6 @@ jobs:
               if [ -z "$mr" ] || [ -z "$mt" ]; then continue; fi
               mtags="$(GH_TOKEN="$mt" gh release list -R "$mr" --limit 1000 --json tagName -q '.[].tagName' 2>/dev/null | grep '^v-' || true)"
               for tag in $mtags; do
-                ismoved "${tag#v-}" && continue
                 pnames="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name' 2>/dev/null || true)"
                 mnames="$(GH_TOKEN="$mt" gh release view "$tag" -R "$mr" --json assets -q '.assets[].name' 2>/dev/null || true)"
                 for nm in $mnames; do
@@ -59,7 +55,6 @@ jobs:
               [ -n "$nm" ] || continue
               n="${nm%.flk}"; id="${n%%-*}"; tag="v-$id"
               printf '%s' "$id" | grep -Eq '^[a-z0-9]+$' || continue
-              ismoved "$id" && continue
               pnames="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name' 2>/dev/null || true)"
               if printf '%s\n' "$pnames" | grep -qx "$nm"; then continue; fi
               rm -rf h && mkdir h
@@ -71,7 +66,6 @@ jobs:
           tags="$(gh release list -R "$REPO" --limit 1000 --json tagName -q '.[].tagName' | grep '^v-' || true)"
           for tag in $tags; do
             id="${tag#v-}"
-            ismoved "$id" && continue
             rm -rf w && mkdir w && cd w
             if ! gh release download "$tag" -R "$REPO" -p '*.flk' -p '*.mirrors.json' >/dev/null 2>&1; then cd ..; continue; fi
             [ -f "$id.mirrors.json" ] || echo '{}' > "$id.mirrors.json"

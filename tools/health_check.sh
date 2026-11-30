@@ -152,5 +152,13 @@ else
   fspatch "config/alerts" '{"fields":{"items":{"stringValue":"[]"}}}' && echo "config/alerts cleared"
 fi
 
+# temp cleanup: stale slice releases (part-*) older than 6h, only when no fetch/encode run is in progress
+if [ -z "$(gh run list -R "$REPO" --status in_progress --json databaseId -q ".[] | select(.databaseId != ${GITHUB_RUN_ID:-0}) | .databaseId" 2>/dev/null)" ]; then
+  cutoff=$(( $(date +%s) - 21600 ))
+  gh release list -R "$REPO" --limit 100 --json tagName,createdAt -q '.[] | select(.tagName|startswith("part-")) | "\(.tagName) \(.createdAt)"' 2>/dev/null | while read -r tg ca; do
+    [ "$(date -d "$ca" +%s 2>/dev/null || echo 9999999999)" -lt "$cutoff" ] && gh release delete "$tg" -R "$REPO" --cleanup-tag -y >/dev/null 2>&1 && echo "stale temp release $tg deleted"
+  done
+fi
+
 echo "health check done. summary=$summary alerts=${#alerts[@]}"
 exit 0   # degraded state is reported via config/alerts, not a red workflow

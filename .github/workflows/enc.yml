@@ -48,7 +48,7 @@ jobs:
           pjstatus enc running
           TAG="v-$ID"
           if ! gh release view "$TAG" >/dev/null 2>&1; then echo "skip: no release $TAG"; exit 0; fi
-          if gh release view "$TAG" --json assets -q '.assets[].name' | grep -qx "$ID.key"; then echo "already encrypted"; exit 0; fi
+          if gh release view "$TAG" --json assets -q '.assets[].name' | grep -qx "$ID.key"; then pjstatus fetch ok; echo "already encrypted (stage restored to fetch/ok so the server publish step picks it up)"; exit 0; fi
 
           mkdir -p work
           gh release download "$TAG" -D work -p "$ID-*.mp4" -p "$ID.mp4" --clobber || true

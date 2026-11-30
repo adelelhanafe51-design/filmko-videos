@@ -1,20 +1,36 @@
-# filmko-wf: 67
+# filmko-wf: 71
 name: fetch
 run-name: fetch ${{ inputs.id }}
 on:
   workflow_dispatch:
     inputs:
       url:
-        description: video link (direct file, page, .torrent or magnet)
-        required: true
+        description: video link (direct file, page, .torrent or magnet); empty when job_id is given
+        required: false
+      job_id:
+        description: pqueue job id - resolve the link from the sealed queue (optional)
+        required: false
+      item_id:
+        description: item id inside the pqueue job (optional, defaults to id)
+        required: false
       id:
         description: video id
         required: true
       name:
         description: title
         required: false
+      sources:
+        description: extra mirror URLs for the same file, one per line (optional)
+        required: false
+      referer:
+        description: Referer header for protected links (optional)
+        required: false
+      parallel_test:
+        description: "1 = force the parallel 1080 encode path (testing only)"
+        required: false
 permissions:
   contents: write
+  actions: write
 concurrency:
   group: fetch-${{ inputs.id }}
   cancel-in-progress: false
@@ -25,7 +41,15 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       URL: ${{ inputs.url }}
+      IN_URL: ${{ inputs.url }}
+      PAR_TEST: ${{ inputs.parallel_test }}
       VID: ${{ inputs.id }}
+      JOB_ID: ${{ inputs.job_id }}
+      ITEM_ID: ${{ inputs.item_id }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
+      SOURCES: ${{ inputs.sources }}
+      REFERER: ${{ inputs.referer }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
       MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
       OBJ_ENDPOINT: ${{ secrets.OBJ_ENDPOINT }}
       OBJ_BUCKET: ${{ secrets.OBJ_BUCKET }}
@@ -44,6 +68,16 @@ jobs:
           gh release download status -R "${GITHUB_REPOSITORY}" -p storage-status.json -O /tmp/st.json --clobber >/dev/null 2>&1 || echo '{}' > /tmp/st.json
           isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
           printf '%s' "$VID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
+          ID="$VID"
+          . tools/pjstatus.sh
+          if [ -z "$URL" ] && [ -n "$JOB_ID" ]; then
+            QL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { pjstatus fetch failed link_dead "مش قادر أقرا اللينك من المهام"; exit 1; }
+            URL="$(printf '%s\n' "$QL" | sed -n 1p)"
+            DOC_PATH="$(printf '%s\n' "$QL" | sed -n 2p)"
+            export DOC_PATH
+          fi
+          [ -n "$URL" ] || { pjstatus fetch failed link_dead "مفيش لينك"; echo "no url"; exit 1; }
+          pjstatus fetch running
           TAG="v-$VID"
           if gh release view "$TAG" >/dev/null 2>&1; then echo "already published"; exit 0; fi
           mkdir -p work
@@ -65,32 +99,60 @@ jobs:
             mv "$best" "$SRC"
           }
 
-          # 2) رابط مباشر لملف، وإلا نجرّب yt-dlp على الصفحة
+          # 2) رابط مباشر لملف: aria2 بعدة اتصالات + استكمال + إعادة محاولة، ومراقبة السرعة.
+          #    نلف على كل المصادر (الرابط الأساسي + المرايا): مصدر بطيء أو ميت نسيبه ونكمل على اللي بعده.
+          dl_aria() { # $1 = url
+            local u="$1" chk
+            for chk in true; do
+              aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 \
+                --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 \
+                --check-certificate=$chk ${REFERER:+--referer="$REFERER"} \
+                -d work -o src.bin "$u" && [ -s "$SRC" ] && return 0
+              rm -f "$SRC"
+            done
+            return 1
+          }
           get_http() {
-            curl -fL --retry 3 --retry-delay 5 --max-time 20000 -o "$SRC" "$URL" || true
-            if [ -s "$SRC" ] && [ -n "$(vh "$SRC")" ]; then return 0; fi
-            echo "not a direct video file, trying page extraction (yt-dlp)"
+            local u ok=0
+            while IFS= read -r u; do
+              [ -n "$u" ] || continue
+              echo "trying source: $(printf '%s' "$u" | cut -c1-80)"
+              rm -f "$SRC"
+              if dl_aria "$u" && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
+              echo "source dead/too slow/not a video, trying next"
+            done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
+            [ "$ok" = 1 ] && return 0
             rm -f "$SRC"
+            echo "no direct file from any source, trying page extraction (yt-dlp)"
             pip install -q --user yt-dlp
-            "$HOME/.local/bin/yt-dlp" --no-playlist -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$URL" || return 1
+            while IFS= read -r u; do
+              [ -n "$u" ] || continue
+              rm -f work/page.mkv work/page.mp4 work/page.webm
+              if "$HOME/.local/bin/yt-dlp" --no-playlist ${REFERER:+--referer "$REFERER"} -f "bv*+ba/b" --merge-output-format mkv -o "work/page.%(ext)s" "$u"; then
+                ls work/page.* >/dev/null 2>&1 && break
+              fi
+            done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
+            ls work/page.* >/dev/null 2>&1 || return 1
             mv work/page.* "$SRC"
           }
 
           case "$URL" in
-            magnet:*) get_torrent "$URL" || { echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
+            magnet:*) get_torrent "$URL" || { pjstatus fetch failed torrent_dead "التورنت مفيهوش مصادر شغالة (سيدرز)"; echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
             http://*.torrent|https://*.torrent|http://*.torrent\?*|https://*.torrent\?*)
-              curl -fL --retry 3 -o work/in.torrent "$URL" || { echo "cannot fetch .torrent"; exit 1; }
-              get_torrent work/in.torrent || { echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
-            http://*|https://*) get_http || { echo "cannot get a video from this link"; exit 1; } ;;
-            *) echo "unsupported link"; exit 1 ;;
+              curl -fL --retry 3 -o work/in.torrent "$URL" || curl -fkL --retry 3 -o work/in.torrent "$URL" || { echo "cannot fetch .torrent"; exit 1; }
+              get_torrent work/in.torrent || { pjstatus fetch failed torrent_dead "التورنت مفيهوش مصادر شغالة (سيدرز)"; echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
+            http://*|https://*) get_http || { pjstatus fetch failed link_dead "اللينك ميت أو السيرفر مش بيرد"; echo "cannot get a video from this link"; exit 1; } ;;
+            *) pjstatus fetch failed link_dead "نوع اللينك ده مش مدعوم"; echo "unsupported link"; exit 1 ;;
           esac
-          [ -s "$SRC" ] || { echo "empty download"; exit 1; }
+          [ -s "$SRC" ] || { pjstatus fetch failed link_dead "اللينك ميت أو السيرفر مش بيرد"; echo "empty download"; exit 1; }
           rm -rf work/dl
           H="$(vh "$SRC")"
-          case "$H" in ''|*[!0-9]*) echo "not a video file"; exit 1 ;; esac
+          case "$H" in ''|*[!0-9]*) pjstatus fetch failed no_video "الملف اللي اتنزّل مش فيديو صالح"; echo "not a video file"; exit 1 ;; esac
           W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" 2>/dev/null | head -n1 | tr -d '\r' || true)"
           case "$W" in ''|*[!0-9]*) W=0 ;; esac
           echo "source size: ${W}x${H}"
+          echo "T_DOWNLOAD_DONE $(date -u +%H:%M:%S) bytes=$(stat -c %s "$SRC")"
+          pjstatus fetch running convert "التحميل خلص، جاري تحويل الجودات"
           # الجودة بتتحسب بالعرض أو الارتفاع (أيهما يحقق المستوى): الأفلام السينمائية عرضها 1920 وارتفاعها أقل من 1080
           # فكانت بتطلع 360 و720 بس. الجودات: 360 / 480 / 720 / 1080 (no 1440 or 4K, by design)
           QS=""
@@ -110,9 +172,109 @@ jobs:
               if [ "$H" -le "$q" ]; then echo "scale=-2:-2"; else echo "scale=-2:$q"; fi
             fi
           }
+          # ---- مسار سريع (بيتجرّب الأول، وأي فشل بيرجع للمسار القديم تحت لنفس الجودة) ----
+          # (أ) 1080: لو المصدر H.264 8-بت متوافق وبمعدل بت معقول، بنعمل remux بدون إعادة ترميز (الصوت AAC زي الأول)
+          # (ب) الجودات الصغيرة (144-480): فك ترميز واحد وكذا خرج في مرة واحدة بدل ما كل جودة تفك المصدر لوحدها
+          SRC_DUR="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC" | head -n1 | cut -d. -f1)"; SRC_DUR="${SRC_DUR:-0}"
+          fast_ok() { # $1 = ملف ناتج: مدته قريبة من المصدر (فرق <= 2%)
+            local d; d="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null | head -n1 | cut -d. -f1)"; d="${d:-0}"
+            [ "$SRC_DUR" -gt 0 ] && [ "$d" -gt 0 ] && [ $(( (d - SRC_DUR) * (d - SRC_DUR) * 2500 )) -le $(( SRC_DUR * SRC_DUR )) ]
+          }
+          PAR1080=0; FIT1080=0
+          USE_SEG=0; { [ "${SRC_DUR:-0}" -ge 1200 ] || { [ "${PAR_TEST:-}" = 1 ] && [ "${SRC_DUR:-0}" -ge 20 ]; }; } && USE_SEG=1
+          case " $QS " in *" 1080 "*)
+            VINFO="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,profile,level,bit_rate -of default=nw=1 "$SRC" 2>/dev/null)"
+            vget() { printf '%s\n' "$VINFO" | sed -n "s/^$1=//p" | head -n1; }
+            VC="$(vget codec_name)"; VP="$(vget pix_fmt)"; VPR="$(vget profile)"; VL="$(vget level)"; VB="$(vget bit_rate)"
+            case "$VB" in ''|*[!0-9]*) VB="$(ffprobe -v error -show_entries format=bit_rate -of csv=p=0 "$SRC" | head -n1)";; esac
+            case "$VB" in ''|*[!0-9]*) VB=99999999 ;; esac
+            case "$VL" in ''|*[!0-9]*) VL=99 ;; esac
+            FIT1080=0; if { [ "$SRC_DUR" -gt 0 ] && [ $(( (VB + 128000) * SRC_DUR / 8 )) -gt 1900000000 ]; } || [ "${PAR_TEST:-}" = 1 ]; then FIT1080=1; echo "1080 remux would exceed ~1.9GB: encoding 1080 once at a fitted bitrate (no wasted remux)"; fi
+            if [ "$FIT1080" = 1 ] && [ "$USE_SEG" != 1 ]; then
+              # ثاني runner بيعمل 1080 بالتوازي مع الجودات الصغيرة (الرابط ما بيتبعتش كمدخل لو جاي من الطابور المختوم)
+              pargs=(-f id="$VID" -f referer="${REFERER:-}")
+              if [ -n "${IN_URL:-}" ]; then pargs+=(-f url="$IN_URL"); else pargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
+              [ -n "${SOURCES:-}" ] && pargs+=(-f sources="$SOURCES")
+              if gh workflow run encode_part.yml -R "$GITHUB_REPOSITORY" "${pargs[@]}"; then PAR1080=1; echo "parallel 1080 encode dispatched (second runner)"; else echo "parallel dispatch failed, 1080 will be encoded here"; fi
+            fi
+            if [ "$FIT1080" = 0 ] && [ "$VC" = "h264" ] && [ "$VP" = "yuv420p" ] && [ "$W" -le 1920 ] && [ "$VL" -le 42 ] && [ "$VB" -le 9000000 ] && { [ "$VPR" = "High" ] || [ "$VPR" = "Main" ] || [ "$VPR" = "Baseline" ] || [ "$VPR" = "Constrained Baseline" ]; }; then
+              echo "fast path: 1080 remux (copy video, $VPR L$VL, ${VB}bps)"
+              if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
+            else echo "1080 re-encode needed (codec=$VC pix=$VP profile=$VPR level=$VL bitrate=$VB)"; fi
+          ;; esac
+          # ---- segment-parallel: the film is cut into time slices, each encoded on its own runner (encode_seg.yml) ----
+          if [ "$USE_SEG" = 1 ]; then
+            SEGQ=""; for q in $QS; do case "$q" in 144|240|360|480|720) SEGQ="$SEGQ $q" ;; 1080) [ "$FIT1080" = 1 ] && SEGQ="$SEGQ 1080" ;; esac; done
+            SEGQ="${SEGQ# }"
+            if [ -n "$SEGQ" ]; then
+              NSEG=$(( (SRC_DUR + 239) / 240 ))
+              # fair share of the ~20 free concurrent jobs: films fetching right now split 18 slots (each film also holds its own fetch job)
+              NF="$(gh run list -R "$GITHUB_REPOSITORY" -w fetch.yml -s in_progress -L 30 --json displayTitle -q '[.[]|select(.displayTitle|test(" mx"))]|length' 2>/dev/null || echo 1)"; case "$NF" in ''|*[!0-9]*) NF=1 ;; esac; [ "$NF" -ge 1 ] || NF=1
+              CAP=$(( (19 - NF) / NF )); [ "$CAP" -le 16 ] || CAP=16; [ "$CAP" -ge 2 ] || CAP=2
+              echo "films fetching now: $NF, slice cap per film: $CAP"
+              [ "$NSEG" -le "$CAP" ] || NSEG="$CAP"; [ "${PAR_TEST:-}" = 1 ] && NSEG=4; [ "$NSEG" -ge 2 ] || NSEG=2
+              SL=$(( (SRC_DUR + NSEG - 1) / NSEG ))
+              SBR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$SBR" -ge 300000 ] || SBR=300000; [ "$SBR" -le 8000000 ] || SBR=8000000
+              TAGP="part-$VID"; gh release delete "$TAGP" --cleanup-tag -y >/dev/null 2>&1 || true
+              gh release create "$TAGP" -t "$TAGP" -n "temporary: parallel slices (auto-deleted)" >/dev/null
+              echo "T_SEG_DISPATCH $(date -u +%H:%M:%S) slices=$NSEG len=$SL q=$SEGQ"
+              disp=0
+              for ((si=0; si<NSEG; si++)); do
+                sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
+                sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
+                if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
+                [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
+                gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}" && disp=$((disp+1)) || echo "slice $si dispatch failed"
+              done
+              segok=0
+              if [ "$disp" -eq "$NSEG" ]; then
+                w0=$(date +%s)
+                while [ $(( $(date +%s) - w0 )) -lt 3000 ]; do
+                  nd="$(gh release view "$TAGP" --json assets -q '[.assets[].name|select(test("^done-[0-9]+\\.txt$"))]|length' 2>/dev/null || echo 0)"
+                  [ "${nd:-0}" -ge "$NSEG" ] && { segok=1; break; }
+                  if gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 40 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-seg '"$VID"' "))|.conclusion' 2>/dev/null | grep -qx failure; then echo "a slice run failed"; break; fi
+                  sleep 15
+                done
+              fi
+              if [ "$segok" = 1 ]; then
+                mkdir -p work/segs
+                gh release download "$TAGP" -p 'seg-*.mp4' -D work/segs --clobber && echo "T_SEG_COLLECTED $(date -u +%H:%M:%S)" || segok=0
+              fi
+              if [ "$segok" = 1 ]; then
+                mq() { # join one quality (parallel per quality)
+                  local q="$1" si
+                  : > "work/segs/list-$q.txt"
+                  for ((si=0; si<NSEG; si++)); do [ -s "work/segs/seg-$q-$si.mp4" ] && echo "file 'seg-$q-$si.mp4'" >> "work/segs/list-$q.txt" || return 1; done
+                  ffmpeg -nostdin -loglevel error -y -f concat -safe 0 -i "work/segs/list-$q.txt" -c copy -movflags +faststart "work/$VID-$q.mp4" || return 1
+                  fast_ok "work/$VID-$q.mp4" && [ "$(stat -c %s "work/$VID-$q.mp4")" -le 2147483648 ] || { echo "merged $q failed checks"; return 1; }
+                }
+                mpids=(); for q in $SEGQ; do mq "$q" & mpids+=($!); done
+                for pid in "${mpids[@]}"; do wait "$pid" || segok=0; done
+              fi
+              rm -rf work/segs
+              gh release delete "$TAGP" --cleanup-tag -y >/dev/null 2>&1 || true
+              if [ "$segok" != 1 ]; then echo "segment path failed, falling back to the single-runner path"; for q in $SEGQ; do rm -f "work/$VID-$q.mp4"; done; else echo "segment path ok: $SEGQ"; SEGDONE=1; fi
+            fi
+          fi
+          SMALL=""; for q in $QS; do case "$q" in 144|240|360|480|720) SMALL="$SMALL $q" ;; esac; done
+          NS=$(echo $SMALL | wc -w)
+          if [ "$NS" -ge 2 ] && [ "${SEGDONE:-0}" != 1 ]; then
+            FC="[0:v:0]split=$NS"; i=0; for q in $SMALL; do FC="$FC[s$i]"; i=$((i+1)); done; FC="$FC"
+            i=0; ARGS=(); for q in $SMALL; do FC="$FC;[s$i]$(sf "$q")[v$i]"; ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.mp4"); i=$((i+1)); done
+            echo "fast path: one decode for:$SMALL"
+            if ffmpeg -nostdin -loglevel error -y -i work/src.bin -filter_complex "$FC" "${ARGS[@]}"; then
+              for q in $SMALL; do fast_ok "work/$VID-$q.mp4" || { echo "quality $q mismatch, will re-encode"; rm -f "work/$VID-$q.mp4"; }; done
+            else echo "single-pass failed, falling back to per-quality encode"; for q in $SMALL; do rm -f "work/$VID-$q.mp4"; done; fi
+          fi
           for q in $QS; do
+            [ "$q" = 1080 ] && [ "${PAR1080:-0}" = 1 ] && continue
             out="work/$VID-$q.mp4"
-            if [ "$q" = "2160" ]; then
+            if [ -s "$out" ]; then echo "$q already produced (fast path)"
+            elif [ "$q" = "1080" ] && [ "${FIT1080:-0}" = 1 ] && [ "${SRC_DUR:-0}" -gt 0 ]; then
+              BR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000; [ "$BR" -le 8000000 ] || BR=8000000
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+                || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
+            elif [ "$q" = "2160" ]; then
               ffmpeg -nostdin -loglevel error -y -i work/src.bin -c:v copy -c:a aac -b:a 160k -movflags +faststart "$out" \
                 || ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
                 || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
@@ -134,8 +296,29 @@ jobs:
               if [ "$S" -gt 2147483648 ]; then echo "$q still larger than 2GB, skipped"; rm -f "$out"; fi
             fi
           done
+          if [ "${PAR1080:-0}" = 1 ]; then
+            echo "T_WAIT_PART $(date -u +%H:%M:%S)"
+            got1080=0; w0=$(date +%s)
+            while [ $(( $(date +%s) - w0 )) -lt 4500 ]; do
+              if gh release view "part-$VID" --json assets -q '.assets[].name' 2>/dev/null | grep -qx 'done.txt'; then
+                if gh release download "part-$VID" -p "$VID-1080.mp4" -D work --clobber && fast_ok "work/$VID-1080.mp4"; then got1080=1; fi
+                break
+              fi
+              if gh run list -R "$GITHUB_REPOSITORY" -w encode_part.yml -L 20 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-part '"$VID"'$"))|.conclusion' 2>/dev/null | grep -qx failure; then echo "parallel part run failed"; break; fi
+              sleep 20
+            done
+            if [ "$got1080" != 1 ]; then
+              echo "parallel 1080 not available: encoding 1080 here"
+              rm -f "work/$VID-1080.mp4"
+              BR=$(( (1850000000 * 8 / ${SRC_DUR:-1}) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000; [ "$BR" -le 8000000 ] || BR=8000000
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf 1080)" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" || { echo "quality 1080 failed, skipped"; rm -f "work/$VID-1080.mp4"; }
+            fi
+            gh release delete "part-$VID" --cleanup-tag -y >/dev/null 2>&1 || true
+          fi
           rm -f work/src.bin
-          ls work/*.mp4 >/dev/null 2>&1 || { echo "no output produced"; exit 1; }
+          echo "T_CONVERT_DONE $(date -u +%H:%M:%S)"
+          pjstatus fetch running encrypt_upload "التحويل خلص، جاري التشفير والرفع"
+          ls work/*.mp4 >/dev/null 2>&1 || { pjstatus fetch failed encode_failed "حصلت مشكلة أثناء تجهيز جودات الفيديو"; echo "no output produced"; exit 1; }
           if [ -f "$GITHUB_WORKSPACE/flk-pub.pem" ]; then
             # التشفير مفعّل: نشفّر ونرفع المرايا هنا قبل إنشاء الإصدار، فالنسخة العادية عمرها ما بتتنشر على GitHub
             ID="$VID"
@@ -148,15 +331,16 @@ jobs:
           echo "::add-mask::$K"
           hm() { python3 -c 'import hmac,hashlib,sys; print(hmac.new(bytes.fromhex(sys.argv[1]), sys.argv[2].encode(), hashlib.sha256).hexdigest())' "$K" "$1"; }
 
-          for f in "${files[@]}"; do
-            n="${f%.mp4}"
-            fk="$(hm "k|$n")"
-            iv="$(hm "i|$n" | cut -c1-32)"
+          enc_one() { # encrypt + full verify one file, then drop the plaintext
+            local f="$1" n fk iv; n="${f%.mp4}"
+            fk="$(hm "k|$n")"; iv="$(hm "i|$n" | cut -c1-32)"
             openssl enc -aes-256-ctr -K "$fk" -iv "$iv" -in "$f" -out "$n.flk"
             # تحقق كامل قبل أي مسح: الملف المشفّر لازم يتفك لنفس الأصل بالظبط
-            openssl enc -d -aes-256-ctr -K "$fk" -iv "$iv" -in "$n.flk" | cmp -s - "$f" || { echo "verify failed for $n"; exit 1; }
+            openssl enc -d -aes-256-ctr -K "$fk" -iv "$iv" -in "$n.flk" | cmp -s - "$f" || { echo "verify failed for $n"; return 1; }
             rm -f "$f"
-          done
+          }
+          epids=(); for f in "${files[@]}"; do enc_one "$f" & epids+=($!); done
+          for pid in "${epids[@]}"; do wait "$pid" || { echo "encryption failed"; exit 1; }; done
 
           printf '%s' "$K" | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' \
             | openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/flk-pub.pem" \
@@ -201,7 +385,11 @@ jobs:
           done
 
             gh release create "$TAG" ./*.flk "./$ID.key" "./$ID.mirrors.json" --title "$VID" --notes "filmko video"
+            pjstatus fetch ok
+            # لا نستنى جدولة GitHub (ممكن تتأخر لساعة): نشغّل النشر فورًا
+            gh workflow run ext_watch.yml -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && echo "publish dispatched" || echo "publish dispatch skipped (cron will pick it up)"
           else
             echo "encryption key (flk-pub.pem) is missing: refusing to publish a plain video. Enable encryption in the app first."
+            pjstatus fetch failed unknown "مفتاح التشفير مش متظبط"
             exit 1
           fi

@@ -2,7 +2,9 @@
 // post the sealed card (visible, links under "+"), then run the existing confirm path in auto mode
 // so the whole cycle (title + episodes + pqueue + fetch/publish) runs with no second confirmation.
 // Env: FIREBASE_SA, SEAL_KEY, GH_TOKEN.
+import { writeSync } from 'node:fs';
 import { fsToken, fsClient, sealEnc, sv, iv, strField, intField } from './fs.mjs';
+const say = (m) => { try { writeSync(1, String(m) + '\n'); } catch {} };
 
 const { token, project } = await fsToken(process.env.FIREBASE_SA);
 const fs = fsClient(token, project);
@@ -73,11 +75,13 @@ for (const j of jobs) {
   });
   const t0 = Date.now();
   // run the existing confirm path in-process (no subprocess: its output and errors stay visible)
+  say('confirm: starting for ' + amid + ' prepjob=' + jid);
   try {
     process.argv = ['node', 'tools/support_intake.mjs', 'confirm', amid, 'auto'];
     await import('./support_intake.mjs?run=' + Date.now());
-  } catch (e) { console.error('confirm failed:', String(e && e.stack || e).slice(0, 400)); }
+  } catch (e) { say('confirm failed: ' + String(e && e.stack || e).slice(0, 400)); }
+  say('confirm: returned');
   const took = Math.round((Date.now() - t0) / 1000);
   await note('queued', { card: sv(mid), queuedAt: iv(Date.now()), tookSec: iv(took) });
-  console.log(jid, 'queued in', took, 's:', title, pick.length, 'link(s)');
+  say(jid + ' queued in ' + took + ' s: ' + title + ' ' + pick.length + ' link(s)');
 }

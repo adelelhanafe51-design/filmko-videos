@@ -37,5 +37,6 @@ jobs:
           SEAL_KEY: ${{ secrets.SEAL_KEY }}
         run: node tools/title_audit.mjs
       - name: tamper guard (workflows and tools vs recorded baseline)
+        if: always()
         continue-on-error: true
         run: node tools/guard.mjs

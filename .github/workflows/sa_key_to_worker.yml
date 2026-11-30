@@ -15,7 +15,7 @@ jobs:
           printf '%s' "$FIREBASE_SA" > sa.json
           SA_EMAIL=$(jq -r .client_email sa.json)
           gcloud auth activate-service-account --key-file=sa.json --quiet
-          gcloud services enable iam.googleapis.com --quiet
+          gcloud services enable iam.googleapis.com --project=filmko-main --quiet
           gcloud iam service-accounts keys create newkey.json --iam-account="$SA_EMAIL" --quiet
           jq -n --rawfile k newkey.json '{name:"FIREBASE_SA", text:$k, type:"secret_text"}' > body.json
           CODE=$(curl -s -o resp.json -w "%{http_code}" -X PUT \

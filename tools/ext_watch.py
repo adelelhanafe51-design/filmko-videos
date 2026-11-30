@@ -60,6 +60,31 @@ def main():
                 server_items.add(item)
     except Exception as e:
         print("pqueue scan skipped:", e)
+    # app-owned jobs (added in the admin Tasks tab): the app mirrors its job list to hub/pjobs. When the app is closed nothing
+    # finalised them, so the server does it here: fetch ok + job auto + title doc exists -> publish_ext (links, key, mirrors).
+    pj_series = []
+    try:
+        pj = fs(base + "/hub/pjobs", t)
+        jobs = json.loads(pj.get("fields", {}).get("json", {}).get("stringValue", "[]") or "[]")
+        for job in jobs:
+            tid = job.get("titleId", "")
+            if not tid or not job.get("auto") or job.get("metaState") != "done": continue
+            try: fs(base + "/titles/" + tid, t)
+            except Exception: continue
+            for it in job.get("items", []):
+                item = it.get("id", "")
+                if not item or it.get("ext") == "done": continue
+                st = fs(base + "/pjstatus/" + item, t).get("fields", {}) if item else {}
+                if st.get("stage", {}).get("stringValue") not in ("fetch", "enc") or st.get("state", {}).get("stringValue") != "ok":
+                    # enc/ok or fetch/ok both mean the encrypted release is ready
+                    if not (st.get("stage", {}).get("stringValue") == "enc" and st.get("state", {}).get("stringValue") == "running"): continue
+                path = ""
+                if job.get("type") == "series":
+                    path = f"titles/{tid}/episodes/s{int(it.get('season',1)):02d}e{int(it.get('number',1)):03d}"
+                    pj_series.append((tid, path))
+                work.setdefault(item, (tid, path)); server_items.add(item)
+    except Exception as e:
+        print("hub/pjobs scan skipped:", e)
     print("candidates:", sorted(work))
     runs = json.loads(gh("run", "list", "-R", REPO, "-w", "publish_ext.yml", "-L", "100", "--json", "displayTitle,status,conclusion").stdout or "[]")
     for vid, (tid, path) in sorted(work.items()):
@@ -88,5 +113,28 @@ def sweep_orphans():
             if age > 180:
                 print("orphan", tg, f"{age:.0f} min old:", "DRY" if DRY else ("deleted" if gh("release", "delete", tg, "-R", REPO, "--cleanup-tag", "-y").returncode == 0 else "delete failed"))
     except Exception as e: print("orphan sweep skipped:", e)
+def finalize_series():
+    """series title stays unpublished until an episode has links; once one does (publish_ext wrote it), publish the title (auto jobs only)."""
+    try:
+        t, pid = sa_token()
+        base = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents"
+        pj = fs(base + "/hub/pjobs", t)
+        jobs = json.loads(pj.get("fields", {}).get("json", {}).get("stringValue", "[]") or "[]")
+        for job in jobs:
+            tid = job.get("titleId", "")
+            if job.get("type") != "series" or not job.get("auto") or not tid: continue
+            try: td = fs(base + "/titles/" + tid, t)
+            except Exception: continue
+            if td.get("fields", {}).get("published", {}).get("booleanValue"): continue
+            ok = False
+            for ed in docs(base + f"/titles/{tid}/episodes", t):
+                if ed.get("fields", {}).get("main", {}).get("stringValue"): ok = True; break
+            if not ok: continue
+            if DRY: print("series", tid, "DRY would publish"); continue
+            body = json.dumps({"fields": {"published": {"booleanValue": True}}}).encode()
+            req = urllib.request.Request(base + "/titles/" + tid + "?updateMask.fieldPaths=published", body, {"Authorization": "Bearer " + t, "Content-Type": "application/json"}, method="PATCH")
+            urllib.request.urlopen(req); print("series", tid, "published (episode has links)")
+    except Exception as e: print("series finalize skipped:", e)
 main()
+finalize_series()
 sweep_orphans()

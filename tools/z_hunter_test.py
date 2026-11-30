@@ -41,7 +41,7 @@ try:
     import subprocess
     env = dict(os.environ, NO_FETCH="1")
     r = subprocess.run(["node", "tools/prep_auto.mjs"], capture_output=True, text=True, env=env)
-    print("auto:", (r.stdout or r.stderr).strip()[-2500:])
+    print("auto:", (r.stdout or "").strip()[-1500:]); print("auto stderr:", (r.stderr or "").strip()[-800:])
     job = req("GET", base + "/prepjobs/z-hunt-1")
     f = job.get("fields", {})
     st2 = f.get("state", {}).get("stringValue")

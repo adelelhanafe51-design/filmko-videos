@@ -72,6 +72,6 @@ for (const j of jobs) {
   } catch (e) { say('confirm failed: ' + String(e && e.stack || e).slice(0, 400)); }
   say('confirm: returned');
   const took = Math.round((Date.now() - t0) / 1000);
-  await note('queued', { card: sv(mid), queuedAt: iv(Date.now()), tookSec: iv(took) });
+  try { await note('queued', { card: sv(mid), queuedAt: iv(Date.now()), tookSec: iv(took) }); } catch (e) { say('note failed: ' + String(e.message).slice(0, 200)); }
   say(jid + ' queued in ' + took + ' s: ' + title + ' ' + pick.length + ' link(s)');
 }

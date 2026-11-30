@@ -42,7 +42,9 @@ PY
       resp="$(curl -sf --retry 2 --retry-delay 3 -F "file=@$f" \
         "$base/uploadfile?auth=$cred&folderid=0&filename=$(basename "$f")&nopartial=1")" || return 1
       fid="$(printf '%s' "$resp" | jq -r '.metadata[0].fileid // empty')"; [ -n "$fid" ] || return 1
-      resp="$(curl -sf "$base/getpublinkdownload?auth=$cred&fileid=$fid")" || return 1
+      local pcode
+      pcode="$(curl -sf "$base/getfilepublink?auth=$cred&fileid=$fid" | jq -r '.code // empty')"; [ -n "$pcode" ] || return 1
+      resp="$(curl -sf "$base/getpublinkdownload?auth=$cred&code=$pcode")" || return 1
       printf '%s\n' "$(printf '%s' "$resp" | jq -r '.hosts[0] as $h | .path as $p | "https://" + $h + $p')" ;;
     kdrive) # cred=api token base=drive_id ; public share link
       resp="$(curl -sf --retry 2 --retry-delay 3 -X POST -H "Authorization: Bearer $cred" -H 'Content-Type: application/octet-stream' \

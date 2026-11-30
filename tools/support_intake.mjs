@@ -5,6 +5,8 @@ import { castFor, arr } from './actors.mjs';
 import { schemaFields, assertTitleComplete } from './schema.mjs';
 import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from './fs.mjs';
 
+import { appendFileSync } from 'node:fs';
+const trace = (m) => { try { appendFileSync('/tmp/sc_trace.log', m + '\n'); } catch {} };
 const KIND = process.argv[2];
 const MSG_ID = process.argv[3];
 const AUTO = process.argv[4] === 'auto';   // التهيئة: تأكيد واحد بس، والباقي تلقائي (مسلسل كمان)
@@ -34,7 +36,7 @@ async function setIdle() {
 // ---- load and validate the triggering message ----
 const msg = await fs.getDoc(`adminsupport/main/msgs/${MSG_ID}`);
 if (!msg || strField(msg, 'from') !== 'admin') {
-  console.log('skip: not an admin message (or missing)');
+  console.log('skip: not an admin message (or missing)'); trace('exit: not-admin');
   process.exit(0);
 }
 const inner = sealDec(SEAL, MSG_ID, strField(msg, '_c'));
@@ -193,11 +195,12 @@ if (KIND === 'match') {
 
 // ---- kind=confirm: "<cid>|<tmdbId>|<type>" in the admin message's sealed confirm ----
 const [cid, tmdbId, ctype] = String(inner.confirm || '').split('|');
-if (!cid || !tmdbId) { console.log('skip: no confirm payload'); process.exit(0); }
+if (!cid || !tmdbId) { trace('exit: no-confirm-payload got=' + String(inner.confirm || '')); console.log('skip: no confirm payload'); process.exit(0); }
 
 // idempotent on cid: existing pqueue job with this cid?
 const existing = await fs.listDocs('pqueue', 100).catch(() => []);
 if (existing.some((d) => strField(d, 'cid') === cid)) {
+  trace('exit: already-queued ' + cid);
   console.log(`confirm: cid ${cid} already queued - idempotent skip`);
   await setIdle();
   process.exit(0);
@@ -214,6 +217,7 @@ for (const d of msgs) {
   } catch { /* not ours / undecodable */ }
 }
 if (!card) {
+  trace('exit: card-not-found ' + cid);
   await postMsg('assistant', { text: 'مش لاقي الكارت ده - ابعت اللينك تاني.' });
   await setIdle();
   process.exit(0);

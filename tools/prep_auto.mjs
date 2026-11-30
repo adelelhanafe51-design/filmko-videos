@@ -72,7 +72,7 @@ for (const j of jobs) {
   try {
     execFileSync('sh', ['-c', `node tools/support_intake.mjs confirm ${amid} auto > /tmp/sc.log 2>&1`], { env: process.env });
   } catch (e) { console.error('confirm exit:', String(e.message).slice(0, 200)); }
-  try { console.log('confirm log:', (await import('node:fs')).readFileSync('/tmp/sc.log', 'utf8').trim().slice(-900)); } catch {}
+  try { console.log('confirm log:', (await import('node:fs')).readFileSync('/tmp/sc.log', 'utf8').trim().slice(-900)); try { console.log('trace:', (await import('node:fs')).readFileSync('/tmp/sc_trace.log', 'utf8').trim().slice(-300)); } catch {} } catch {}
   const took = Math.round((Date.now() - t0) / 1000);
   await note('queued', { card: sv(mid), queuedAt: iv(Date.now()), tookSec: iv(took) });
   console.log(jid, 'queued in', took, 's:', title, pick.length, 'link(s)');

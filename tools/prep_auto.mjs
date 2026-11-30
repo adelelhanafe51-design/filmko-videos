@@ -70,8 +70,13 @@ for (const j of jobs) {
   });
   const t0 = Date.now();
   try {
-    execFileSync('node', ['tools/support_intake.mjs', 'confirm', amid, 'auto'], { stdio: 'inherit', env: process.env });
-  } catch (e) { console.error('confirm failed:', e.message); }
+    const out = execFileSync('node', ['tools/support_intake.mjs', 'confirm', amid, 'auto'], { encoding: 'utf8', env: process.env });
+    console.log('confirm out:', String(out).trim().slice(-800));
+  } catch (e) {
+    console.error('confirm failed:', String(e.message).slice(0, 300));
+    console.error('confirm stdout:', String(e.stdout || '').slice(-800));
+    console.error('confirm stderr:', String(e.stderr || '').slice(-800));
+  }
   const took = Math.round((Date.now() - t0) / 1000);
   await note('queued', { card: sv(mid), queuedAt: iv(Date.now()), tookSec: iv(took) });
   console.log(jid, 'queued in', took, 's:', title, pick.length, 'link(s)');

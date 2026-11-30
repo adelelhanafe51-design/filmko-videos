@@ -11,6 +11,7 @@ DRY = "--dry" in sys.argv
 ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
 HS = int(sys.argv[sys.argv.index("--hash-sample") + 1]) if "--hash-sample" in sys.argv else 6
 REPO = os.environ.get("REPO", "")
+DISABLED = frozenset()  # admin-app disabled provider names; set in main()
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def sa_token():
@@ -26,7 +27,7 @@ def provider(u):
     h = urllib.parse.urlparse(u).netloc
     if u.startswith("kd://"): return "kdrive"
     if u.startswith("kd://"):
-        t = targets().get("kdrive")
+        t = targets(DISABLED).get("kdrive")
         if not t:
             return u
         try:
@@ -50,7 +51,7 @@ def resolve(u):
     """Resolve indirect provider URLs to a direct-download URL before probing.
     mediafire file pages -> API normal_download link. tg://file_id -> bot-api file url."""
     if u.startswith("tg://"):
-        t = targets().get("telegram")
+        t = targets(DISABLED).get("telegram")
         if not t:
             return u
         try:
@@ -62,7 +63,7 @@ def resolve(u):
         except Exception:
             return u
     if u.startswith("mf://"):
-        t = targets().get("mediafire")
+        t = targets(DISABLED).get("mediafire")
         if not t:
             return u
         try:
@@ -107,11 +108,17 @@ def sha_of(u, path):
     return h.hexdigest(), n
 # user decision 2026-12-01: full replication to big providers only; small providers get new files only (uploaded at publish time)
 BIG = set(x for x in os.environ.get("CARE_BIG_PROVIDERS", "gitlab,hf,pixeldrain,telegram").split(",") if x)
-def targets():
+def disabled_names(t, pid):
+    try:
+        doc = fsget(f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents/hub/provider_state", t)
+        return {n for n, v in doc.get("fields", {}).items() if v.get("booleanValue") is False}
+    except Exception:
+        return set()
+def targets(disabled=frozenset()):
     out = {}
     for line in os.environ.get("EXT_TARGETS", "").splitlines():
         p = line.split("|")
-        if len(p) >= 4 and p[0] and p[2] and p[3]: out.setdefault(p[0], (p[1], p[2], p[3]))
+        if len(p) >= 4 and p[0] and p[2] and p[3] and p[1] not in disabled: out.setdefault(p[0], (p[1], p[2], p[3]))
     return out
 def upload(prov, vid, path):
     name, cred, base = targets()[prov]
@@ -120,14 +127,17 @@ def upload(prov, vid, path):
     return r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else ""
 
 def main():
+    global DISABLED
     t, pid = sa_token()
+    DISABLED = disabled_names(t, pid)
+    if DISABLED: print("disabled providers (admin app):", sorted(DISABLED))
     base = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents"
     docs, tok = [], ""
     while True:
         d = fsget(base + "/vmirrors?pageSize=300" + (f"&pageToken={tok}" if tok else ""), t)
         docs += d.get("documents", []); tok = d.get("nextPageToken", "")
         if not tok: break
-    tg = targets()
+    tg = targets(DISABLED)
     report = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "files": 0, "copies": 0, "alive": 0, "dead": 0,
               "repaired": 0, "repair_failed": 0, "size_mismatch": 0, "providers": {}, "targets_configured": sorted(tg)}
     hashed = 0
@@ -205,4 +215,11 @@ def main():
     report["hash_sampled"] = hashed
     print(json.dumps(report))
     open("/tmp/storage-care.json", "w").write(json.dumps(report, ensure_ascii=False))
+    try:  # app reads this in Admin > النظام > المزودين
+        body = {"fields": {"json": {"stringValue": json.dumps(report)}, "at": {"integerValue": str(int(time.time()))}}}
+        req = urllib.request.Request(f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents/hub/storage_report",
+                                     json.dumps(body).encode(), {"Authorization": "Bearer " + t, "Content-Type": "application/json"}, method="PATCH")
+        urllib.request.urlopen(req)
+    except Exception as e:
+        print("storage_report write skipped:", e)
 main()

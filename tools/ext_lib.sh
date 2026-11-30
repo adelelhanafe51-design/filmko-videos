@@ -16,6 +16,31 @@ ext_public_url() { # provider base filename -> canonical public url for gitlab/h
 # upload_one itself (pcloud publink, kdrive share link, mediafire link),
 # so ext_public_url has no static form for them.
 
+# admin-app provider toggle: hub/provider_state { <name>: false } disables a target (cached per run)
+_DISABLED_CACHE=""
+provider_disabled() { # name -> 0 if disabled
+  if [ -z "$_DISABLED_CACHE" ]; then
+    _DISABLED_CACHE="$(python3 - <<'PYX' 2>/dev/null
+import json, os, time, urllib.request, urllib.parse
+import jwt
+try:
+    k = json.loads(os.environ["FIREBASE_SA"]); now = int(time.time())
+    a = jwt.encode({"iss": k["client_email"], "scope": "https://www.googleapis.com/auth/datastore",
+                    "aud": "https://oauth2.googleapis.com/token", "iat": now, "exp": now + 3000}, k["private_key"], algorithm="RS256")
+    d = urllib.parse.urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": a}).encode()
+    t = json.load(urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/token", d)))["access_token"]
+    u = "https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents/hub/provider_state" % k["project_id"]
+    doc = json.load(urllib.request.urlopen(urllib.request.Request(u, headers={"Authorization": "Bearer " + t}), timeout=20))
+    print(" ".join(n for n, v in doc.get("fields", {}).items() if v.get("booleanValue") is False))
+except Exception:
+    pass
+PYX
+)"
+    [ -z "$_DISABLED_CACHE" ] && _DISABLED_CACHE="~none~"
+  fi
+  case " $_DISABLED_CACHE " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
 upload_one() { # provider cred base file -> prints public url
   local prov="$1" cred="$2" base="$3" f="$4" resp fid
   case "$prov" in

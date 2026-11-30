@@ -79,6 +79,7 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
 tnames=(); tpids=()
 while IFS='|' read -r tprov tname tcred tbase; do
   [ -n "${tprov:-}" ] && [ -n "${tcred:-}" ] && [ -n "${tbase:-}" ] || continue
+  if provider_disabled "$tname"; then echo "== target $tname: disabled from the admin app, skipped =="; continue; fi
   run_target "$tprov" "$tname" "$tcred" "$tbase" &
   tpids+=($!); tnames+=("$tname")
 done <<< "${EXT_TARGETS:-}"

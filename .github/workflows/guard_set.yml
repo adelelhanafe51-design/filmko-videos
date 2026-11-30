@@ -1,0 +1,17 @@
+name: guard-set
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  set:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node tools/guard.mjs --set

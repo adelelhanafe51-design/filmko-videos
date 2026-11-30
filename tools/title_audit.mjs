@@ -33,7 +33,20 @@ for (const d of titles) {
     let bad = false;
     for (const aid of ids) { const a = await fs.getDoc(`actors/${aid}`).catch(() => null); if (!a || !(strField(a, 'photo') || strField(a, 'bio'))) { bad = true; break; } }
     if ((!ids.length && f.cast?.arrayValue?.values?.length) || bad) {
-      const tid = intField(d, 'tmdbId');
+      let tid = intField(d, 'tmdbId');
+      if (!tid) {
+        // no tmdbId: match by exact title + year (strict, so a wrong film never gets another film's cast)
+        try {
+          const nm = (strField(d, 'name') || '').trim(); const yr = String(intField(d, 'year') || strField(d, 'year') || '').slice(0, 4);
+          const kind = strField(d, 'type') === 'series' ? 'tv' : 'movie';
+          const norm = (x) => String(x || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+          if (nm && /^\d{4}$/.test(yr)) {
+            const q = await tmdb(`/search/${kind}`, { query: nm, language: 'ar', ...(kind === 'movie' ? { year: yr } : { first_air_date_year: yr }) });
+            const hit = (q.results || []).find((x) => [x.title, x.original_title, x.name, x.original_name].some((n) => norm(n) === norm(nm)) && String(x.release_date || x.first_air_date || '').startsWith(yr));
+            if (hit) { tid = hit.id; await fs.patchDoc(`titles/${id}`, { tmdbId: iv(hit.id) }, ['tmdbId']); fixed++; console.log(`matched tmdbId ${hit.id} for ${id}`); }
+          }
+        } catch (e) { console.error(`tmdb match ${id}: ${e.message}`); }
+      }
       if (tid) {
         const r = await castFor(tmdb, fs, strField(d, 'type') === 'series' ? 'tv' : 'movie', tid);
         if (r.cast.length) { await fs.patchDoc(`titles/${id}`, { cast: arr(r.cast, sv), castIds: arr(r.ids, iv) }, ['cast', 'castIds']); fixed++; console.log(`fixed actors for ${id}`); }

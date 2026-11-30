@@ -343,7 +343,8 @@ await fs.patchDoc(`pqueue/${jobId}`, {
   createdAt: iv(Date.now()),
   items: { arrayValue: { values: items.map((i) => ({ mapValue: { fields: { id: sv(i.id), season: iv(i.season), number: iv(i.number) } } })) } },
 });
-console.log(`pqueue/${jobId} queued: ${items.length} item(s)`);
+say(`pqueue/${jobId} queued: ${items.length} item(s)`);
+if (KIND === 'prep') await fs.patchDoc(`prepjobs/${MSG_ID}`, { jobId: sv(jobId), state: sv('queued') }, ['jobId', 'state']);
 
 // trigger the worker immediately, one fetch per item
 const GH = process.env.GH_TOKEN;

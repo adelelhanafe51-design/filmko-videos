@@ -49,10 +49,9 @@ try:
     card_mid[0] = f.get("card", {}).get("stringValue", "")
     print("queued:", st2, "| tookSec:", took, "| card:", bool(card_mid[0]))
     ok = ok and st2 == "queued" and bool(card_mid[0])
-    pq = req("GET", base + "/pqueue") or {}
-    my_job = [d for d in pq.get("documents", []) if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378]
-    print("pqueue jobs:", len(my_job))
-    ok = ok and bool(my_job)
+    job_id = f.get("jobId", {}).get("stringValue", "")
+    print("jobId:", job_id or "-")
+    ok = ok and bool(job_id)
     titles = (req("GET", base + "/titles") or {}).get("documents", [])
     ztitle = [d for d in titles if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378]
     print("title created:", len(ztitle))
@@ -63,8 +62,7 @@ finally:
     req("DELETE", base + "/prepjobs/z-hunt-1")
     if card_mid[0]:
         req("DELETE", base + "/adminsupport/main/msgs/" + card_mid[0])
-    pq = req("GET", base + "/pqueue") or {}
-    for d in pq.get("documents", []):
+    for d in (req("GET", base + "/pqueue") or {}).get("documents", []):
         if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
             req("DELETE", base + "/" + d["name"].split("/documents/")[1])
             for it in d.get("fields", {}).get("items", {}).get("arrayValue", {}).get("values", []):

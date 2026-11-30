@@ -33,13 +33,16 @@ async function setIdle() {
   await fs.patchDoc('adminsupport/main', { status: sv('idle'), updated: iv(Date.now()) }, ['status', 'updated']).catch(() => {});
 }
 
-// ---- load and validate the triggering message ----
-const msg = await fs.getDoc(`adminsupport/main/msgs/${MSG_ID}`);
-if (!msg || strField(msg, 'from') !== 'admin') {
-  say('skip: not an admin message (or missing)');
-  process.exit(0);
+// ---- load and validate the triggering message (kind=prep keys off the prepjob instead) ----
+let msg = null, inner = {};
+if (KIND !== 'prep') {
+  msg = await fs.getDoc(`adminsupport/main/msgs/${MSG_ID}`);
+  if (!msg || strField(msg, 'from') !== 'admin') {
+    say('skip: not an admin message (or missing)');
+    process.exit(0);
+  }
+  inner = sealDec(SEAL, MSG_ID, strField(msg, '_c'));
 }
-const inner = sealDec(SEAL, MSG_ID, strField(msg, '_c'));
 
 const text = String(inner.text || '');
 

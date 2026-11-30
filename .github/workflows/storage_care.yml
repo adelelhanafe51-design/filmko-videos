@@ -1,0 +1,42 @@
+name: storage-care
+run-name: storage-care (probe copies, renew Pixeldrain expiry, rebuild missing copies, capacity report)
+on:
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: probe and report only, no uploads or writes
+        type: boolean
+        default: false
+      only:
+        description: one video id (optional)
+        required: false
+  schedule:
+    - cron: '17 3 * * 1'
+permissions:
+  contents: write
+concurrency:
+  group: storage-care
+  cancel-in-progress: false
+jobs:
+  care:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet pyjwt cryptography huggingface_hub
+      - name: probe, renew, rebuild
+        run: python3 tools/storage_care.py ${{ inputs.dry && '--dry' || '' }} ${{ inputs.only && format('--only {0}', inputs.only) || '' }}
+      - name: publish capacity report (status release, asset storage-care.json)
+        if: always()
+        run: |
+          [ -f /tmp/storage-care.json ] || exit 0
+          gh release view status >/dev/null 2>&1 || gh release create status -t status -n "pipeline status" >/dev/null 2>&1 || true
+          gh release upload status /tmp/storage-care.json --clobber

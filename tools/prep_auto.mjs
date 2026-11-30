@@ -68,6 +68,8 @@ for (const j of jobs) {
     from: sv('admin'), at: iv(Date.now() + 1),
     _c: sv(sealEnc(SEAL, amid, { from: 'admin', diag: false, att: [], text: '', confirm: `${card.cid}|${tmdbId}|${ctype}` })),
   });
+  const chk = await fs.getDoc(`adminsupport/main/msgs/${amid}`);
+  console.log('admin msg check:', chk ? JSON.stringify(chk.fields?.from || null) : 'MISSING');
   const t0 = Date.now();
   try {
     execFileSync('sh', ['-c', `node tools/support_intake.mjs confirm ${amid} auto > /tmp/sc.log 2>&1`], { env: process.env });

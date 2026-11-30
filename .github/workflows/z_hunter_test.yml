@@ -1,0 +1,19 @@
+name: z-hunter-test
+on:
+  workflow_dispatch:
+jobs:
+  ztest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: seed z prepjob + z site, run hunter, verify, purge
+        run: python3 tools/z_hunter_test.py

@@ -1,6 +1,7 @@
 // tools/support_intake.mjs - support chat intake: kind=match|confirm, msg_id.
 // Reads adminsupport/main/msgs/<msg_id>, processes, replies sealed, manages pqueue.
 // Env: FIREBASE_SA (json), SEAL_KEY (base64 32-byte AES key).
+import { writeSync } from 'node:fs';
 import { castFor, arr } from './actors.mjs';
 import { schemaFields, assertTitleComplete } from './schema.mjs';
 import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from './fs.mjs';
@@ -17,6 +18,7 @@ const { token, project } = await fsToken(process.env.FIREBASE_SA);
 const fs = fsClient(token, project);
 const SEAL = process.env.SEAL_KEY;
 
+const say = (m) => { try { writeSync(1, String(m) + '\n'); } catch {} };
 const docId = (d) => d.name.split('/').pop();
 const newId = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
@@ -34,18 +36,18 @@ async function setIdle() {
 // ---- load and validate the triggering message ----
 const msg = await fs.getDoc(`adminsupport/main/msgs/${MSG_ID}`);
 if (!msg || !['admin', 'system'].includes(strField(msg, 'from'))) {
-  console.log('skip: not an admin message (or missing)');
+  say('skip: not an admin message (or missing)');
   process.exit(0);
 }
 const inner = sealDec(SEAL, MSG_ID, strField(msg, '_c'));
 // a system-carried confirm counts only with auto=true and the prepjob the admin actually approved
 if (strField(msg, 'from') === 'system') {
-  if (inner.auto !== true || !inner.prepjob) { console.log('skip: system message without a prepjob approval'); process.exit(0); }
+  if (inner.auto !== true || !inner.prepjob) { say('skip: system message without a prepjob approval'); process.exit(0); }
   // the approval is the admin's own tap in the app, recorded as approvedAt on the prepjob
   const pj = await fs.getDoc(`prepjobs/${inner.prepjob}`);
   const approvedAt = pj ? Number(pj.fields?.approvedAt?.integerValue || 0) : 0;
   if (!pj || !approvedAt) {
-    console.log('skip: prepjob has no recorded admin approval');
+    say('skip: prepjob has no recorded admin approval');
     process.exit(0);
   }
 }
@@ -204,12 +206,12 @@ if (KIND === 'match') {
 
 // ---- kind=confirm: "<cid>|<tmdbId>|<type>" in the admin message's sealed confirm ----
 const [cid, tmdbId, ctype] = String(inner.confirm || '').split('|');
-if (!cid || !tmdbId) { console.log('skip: no confirm payload'); process.exit(0); }
+if (!cid || !tmdbId) { say('skip: no confirm payload'); process.exit(0); }
 
 // idempotent on cid: existing pqueue job with this cid?
 const existing = await fs.listDocs('pqueue', 100).catch(() => []);
 if (existing.some((d) => strField(d, 'cid') === cid)) {
-  console.log(`confirm: cid ${cid} already queued - idempotent skip`);
+  say(`confirm: cid ${cid} already queued - idempotent skip`);
   await setIdle();
   process.exit(0);
 }

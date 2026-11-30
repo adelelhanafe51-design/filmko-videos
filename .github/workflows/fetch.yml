@@ -1,4 +1,4 @@
-# filmko-wf: 71
+# filmko-wf: 72
 name: fetch
 run-name: fetch ${{ inputs.id }}
 on:
@@ -359,14 +359,16 @@ jobs:
                 if isfull "gh:$mr"; then echo "skip $mr (almost full)"; continue; fi
                 if ( export GH_TOKEN="$mt"
                      gh release view "$TAG" -R "$mr" >/dev/null 2>&1 || gh release create "$TAG" -R "$mr" -t "$TAG" -n "mirror" >/dev/null 2>&1
-                     gh release upload "$TAG" "$f" -R "$mr" --clobber >/dev/null 2>&1 ); then
+                     gh release upload "$TAG" "$f" -R "$mr" --clobber >/tmp/mr.log 2>&1 || { echo "MIRROR_FAIL gh $mr $n: $(tail -c 300 /tmp/mr.log | tr '\n' ' ')"; false; } ); then
                   urls+=("https://github.com/$mr/releases/download/$TAG/$n.flk")
                 fi
               done <<< "$MIRROR_REPOS"
             fi
             if [ -n "${OBJ_BUCKET:-}" ] && [ -n "${OBJ_ENDPOINT:-}" ] && [ -n "${OBJ_KEY_ID:-}" ] && [ -n "${OBJ_SECRET:-}" ] && [ -n "${OBJ_PUBLIC_BASE:-}" ] && ! isfull s3; then
-              if AWS_ACCESS_KEY_ID="$OBJ_KEY_ID" AWS_SECRET_ACCESS_KEY="$OBJ_SECRET" AWS_DEFAULT_REGION=auto aws s3 cp "$f" "s3://$OBJ_BUCKET/flk/$n.flk" --endpoint-url "$OBJ_ENDPOINT" >/dev/null 2>&1; then
+              if AWS_ACCESS_KEY_ID="$OBJ_KEY_ID" AWS_SECRET_ACCESS_KEY="$OBJ_SECRET" AWS_DEFAULT_REGION=auto aws s3 cp "$f" "s3://$OBJ_BUCKET/flk/$n.flk" --endpoint-url "$OBJ_ENDPOINT" >/tmp/s3.log 2>&1; then
                 urls+=("${OBJ_PUBLIC_BASE%/}/flk/$n.flk")
+              else
+                echo "MIRROR_FAIL s3 $n: $(tail -c 300 /tmp/s3.log | tr '\n' ' ')"
               fi
             fi
             if [ -n "${CUSTOM_ENDPOINTS:-}" ]; then
@@ -375,6 +377,8 @@ jobs:
                 case "$ca" in *:*) AUTH=(-u "$ca");; "") AUTH=();; *) AUTH=(-H "Authorization: Bearer $ca");; esac
                 if curl -sf --max-time 3000 "${AUTH[@]}" -T "$f" "${cb%/}/$n.flk" >/dev/null 2>&1; then
                   urls+=("${cp%/}/$n.flk")
+                else
+                  echo "MIRROR_FAIL custom ${cb%/} $n"
                 fi
               done <<< "$CUSTOM_ENDPOINTS"
             fi
@@ -384,6 +388,7 @@ jobs:
             fi
           done
 
+            echo "T_MIRROR_DONE $(date -u +%H:%M:%S) files=$(ls ./*.flk | wc -l) urls=$(jq '[.[] | length] | add // 0' "$ID.mirrors.json" 2>/dev/null || echo 0)"
             gh release create "$TAG" ./*.flk "./$ID.key" "./$ID.mirrors.json" --title "$VID" --notes "filmko video"
             pjstatus fetch ok
             # لا نستنى جدولة GitHub (ممكن تتأخر لساعة): نشغّل النشر فورًا

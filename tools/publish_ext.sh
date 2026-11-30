@@ -20,12 +20,21 @@ command -v gh >/dev/null && command -v jq >/dev/null \
 
 . "$SCRIPT_DIR/pjstatus.sh" 2>/dev/null || true
 pjstatus publish_ext running
+FAILED_REPORTED=""
+pjfail() { FAILED_REPORTED=1; pjstatus publish_ext failed "$@"; }
+on_exit() {
+  local rc=$?
+  if [ "$rc" != 0 ] && [ -z "$FAILED_REPORTED" ] && command -v pjstatus >/dev/null 2>&1; then
+    pjstatus publish_ext failed unknown "توقف النقل بخطأ غير متوقع (كود $rc) - راجع لوج التشغيلة"
+  fi
+}
+trap on_exit EXIT
 
 rm -rf work && mkdir work && cd work
 gh release download "$TAG" -R "$REPO" -p "$ID-*.flk" -p "$ID.key" -p "$ID.mirrors.json" --clobber
 shopt -s nullglob
 flks=( "$ID"-*.flk )
-[ "${#flks[@]}" -gt 0 ] || { pjstatus publish_ext failed upload_failed "مفيش ملفات مشفّرة جاهزة للنقل"; echo "no encrypted files in $TAG"; exit 1; }
+[ "${#flks[@]}" -gt 0 ] || { pjfail upload_failed "مفيش ملفات مشفّرة جاهزة للنقل"; echo "no encrypted files in $TAG"; exit 1; }
 [ -f "$ID.key" ] || { echo "missing wrapped key $ID.key"; exit 1; }
 
 # Safety: refuse if any plaintext video is still on the release.
@@ -89,7 +98,7 @@ done
 
 echo "verified targets: ${#verified_targets[@]} (${verified_targets[*]:-none})"
 if [ "${#verified_targets[@]}" -lt "$MIN_COPIES" ]; then
-  pjstatus publish_ext failed verify_failed "النسخ الخارجية مش مكتملة أو فشلت في التحقق"
+  pjfail verify_failed "النسخ الخارجية مش مكتملة أو فشلت في التحقق"
   echo "ABORT: need $MIN_COPIES verified copies, have ${#verified_targets[@]}. GitHub release untouched."
   exit 1
 fi
@@ -144,7 +153,7 @@ sig="$(printf '%s.%s' "$hdr" "$pay" | openssl dgst -sha256 -sign /tmp/sa_key.pem
 shred -u /tmp/sa_key.pem 2>/dev/null || rm -f /tmp/sa_key.pem
 TOKEN="$(curl -sf -X POST https://oauth2.googleapis.com/token \
   -d "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=$hdr.$pay.$sig" | jq -r .access_token)"
-[ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] || { pjstatus publish_ext failed unknown "مشكلة في الاتصال بقاعدة البيانات"; echo "ABORT: firebase auth failed - GitHub release untouched"; exit 1; }
+[ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] || { pjfail unknown "مشكلة في الاتصال بقاعدة البيانات"; echo "ABORT: firebase auth failed - GitHub release untouched"; exit 1; }
 
 FS="https://firestore.googleapis.com/v1/projects/$PROJECT/databases/(default)/documents"
 fspatch() { # path jsonfields
@@ -182,26 +191,6 @@ for q in $(printf '%s\n' "${!play[@]}" | sort -n); do
   jqprog="$jqprog + {\"play$fk\":{stringValue:\$u$fk}, \"dl$fk\":{stringValue:\$u$fk}}"
   mask="$mask&updateMask.fieldPaths=play$fk&updateMask.fieldPaths=dl$fk"
 done
-fields="$(jq -n "${jqargs[@]}" "$jqprog")"
-fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"
-
-# rd (full release date yyyy-MM-dd from TMDb) on movie title docs: only when its
-# year matches the doc's existing year field; absent/mismatch -> leave it out.
-if [ -z "${DOC_PATH:-}" ] && [ -n "${TMDB_KEY:-}" ] && [ -n "${NAME:-}" ]; then
-  rd="$(curl -sf --get "https://api.themoviedb.org/3/search/movie" \
-        --data-urlencode "api_key=$TMDB_KEY" --data-urlencode "query=$NAME" \
-        | jq -r '.results[0].release_date // empty' | cut -c1-10 || true)"
-  if printf '%s' "$rd" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
-    docyear="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/$TARGET_DOC" | jq -r '.fields.year.stringValue // .fields.year.integerValue // empty' || true)"
-    if [ -n "$docyear" ] && [ "${rd:0:4}" = "$docyear" ]; then
-      fspatch "$TARGET_DOC?updateMask.fieldPaths=rd" "{\"fields\":{\"rd\":{\"stringValue\":\"$rd\"}}}" \
-        && echo "rd set: $rd" || echo "rd write skipped (patch failed)"
-    else
-      echo "rd skipped: tmdb year ${rd:0:4} != doc year '$docyear'"
-    fi
-  fi
-fi
-
 # vkeys doc: the app needs the RAW 32-byte AES key as base64 in k (not the wrapped blob).
 # Keep an existing valid k; otherwise unwrap $ID.key with the secrets/enc RSA-3072
 # private key (RSA-OAEP SHA-256). Fail loudly if a 32-byte key cannot be produced.
@@ -237,19 +226,47 @@ echo "vkeys/$ID verified: k decodes to 32 bytes"
 mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: (.value | map({stringValue: .}))}}}) | from_entries)}' mirrors_merged.json)"
 fspatch "vmirrors/$ID" "$mfields"
 
+fields="$(jq -n "${jqargs[@]}" "$jqprog")"
+fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"
+
+# rd (full release date yyyy-MM-dd from TMDb) on movie title docs: only when its
+# year matches the doc's existing year field; absent/mismatch -> leave it out.
+if [ -z "${DOC_PATH:-}" ] && [ -n "${TMDB_KEY:-}" ] && [ -n "${NAME:-}" ]; then
+  rd="$(curl -sf --get "https://api.themoviedb.org/3/search/movie" \
+        --data-urlencode "api_key=$TMDB_KEY" --data-urlencode "query=$NAME" \
+        | jq -r '.results[0].release_date // empty' | cut -c1-10 || true)"
+  if printf '%s' "$rd" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+    docyear="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/$TARGET_DOC" | jq -r '.fields.year.stringValue // .fields.year.integerValue // empty' || true)"
+    if [ -n "$docyear" ] && [ "${rd:0:4}" = "$docyear" ]; then
+      fspatch "$TARGET_DOC?updateMask.fieldPaths=rd" "{\"fields\":{\"rd\":{\"stringValue\":\"$rd\"}}}" \
+        && echo "rd set: $rd" || echo "rd write skipped (patch failed)"
+    else
+      echo "rd skipped: tmdb year ${rd:0:4} != doc year '$docyear'"
+    fi
+  fi
+fi
+
 echo "Firestore updated: $TARGET_DOC vkeys/$ID vmirrors/$ID"
 
 # ---- delete from GitHub ONLY now (primary + every mirror repo) ----
+# every step is checked afterwards; leftovers are reported, never silently ignored
+DEL_LEFT=""
 for f in "${flks[@]}" "$ID.key" "$ID.mirrors.json"; do
-  gh release delete-asset "$TAG" "$f" -R "$REPO" -y >/dev/null 2>&1 &
+  gh release delete-asset "$TAG" "$f" -R "$REPO" -y >/dev/null 2>&1 || true
 done
-wait || true
-gh release delete "$TAG" -R "$REPO" -y --cleanup-tag || true
+gh release delete "$TAG" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 || true
+if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+  DEL_LEFT="$DEL_LEFT main-release"; echo "WARN: $TAG still on $REPO"
+fi
 if [ -n "${MIRROR_REPOS:-}" ]; then
   while IFS='=' read -r mr mt; do
     [ -n "$mr" ] && [ -n "$mt" ] || continue
     GH_TOKEN="$mt" gh release delete "$TAG" -R "$mr" -y --cleanup-tag >/dev/null 2>&1 || true
-    echo "mirror $mr cleaned"
+    if GH_TOKEN="$mt" gh release view "$TAG" -R "$mr" >/dev/null 2>&1; then
+      DEL_LEFT="$DEL_LEFT mirror:$mr"; echo "WARN: $TAG still on mirror $mr"
+    else
+      echo "mirror $mr cleaned"
+    fi
   done <<< "$MIRROR_REPOS"
 fi
 # registry so mirror-sync never resurrects this id into GitHub
@@ -259,6 +276,7 @@ for i in 1 2 3; do
   sleep 3
 done
 if [ ! -f moved.txt ]; then
+  DEL_LEFT="$DEL_LEFT registry"
   echo "WARN: moved registry unreadable - $ID NOT recorded; record it manually"
 else
   grep -qx "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
@@ -276,5 +294,10 @@ else
     sleep 2
   done
 fi
-pjstatus done ok
+if [ -n "$DEL_LEFT" ]; then
+  pjstatus done ok "github_cleanup_partial" "تم النقل والتحقق، بس فيه بقايا على GitHub ($DEL_LEFT) - محتاجة مراجعة"
+  echo "WARN: github cleanup incomplete:$DEL_LEFT"
+else
+  pjstatus done ok
+fi
 echo "done: $ID moved off GitHub to ${verified_targets[*]}"

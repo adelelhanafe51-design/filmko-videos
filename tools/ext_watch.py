@@ -34,6 +34,10 @@ def ids_of(doc):
     return found
 def gh(*a):
     return subprocess.run(["gh", *a], capture_output=True, text=True)
+def patch(url, t, body):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="PATCH",
+                                 headers={"Authorization": "Bearer " + t, "Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(req))
 def main():
     t, pid = sa_token()
     base = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents"
@@ -62,20 +66,34 @@ def main():
         print("pqueue scan skipped:", e)
     print("candidates:", sorted(work))
     runs = json.loads(gh("run", "list", "-R", REPO, "-w", "publish_ext.yml", "-L", "100", "--json", "displayTitle,status,conclusion").stdout or "[]")
-    for vid, (tid, path) in sorted(work.items()):
+    stuck = []   # ids that failed 3 times: listed in config/ext_watch so the app can show them
+    def process(vid, tid, path):
         rel = gh("release", "view", f"v-{vid}", "-R", REPO, "--json", "publishedAt,createdAt")
-        if rel.returncode != 0: print(vid, "skip: release gone"); continue
+        if rel.returncode != 0: print(vid, "skip: release gone"); return
         ts = json.loads(rel.stdout).get("createdAt", "")
         import calendar
         age = (time.time() - calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ"))) / 60 if ts else 0
-        if age < MIN_AGE_MIN and vid not in server_items: print(vid, f"skip: release {age:.0f} min old (< {MIN_AGE_MIN})"); continue
+        if age < MIN_AGE_MIN and vid not in server_items: print(vid, f"skip: release {age:.0f} min old (< {MIN_AGE_MIN})"); return
         mine = [r for r in runs if vid in r.get("displayTitle", "")]
-        if any(r["status"] in ("queued", "in_progress", "waiting", "pending") for r in mine): print(vid, "skip: run in progress"); continue
-        if sum(1 for r in mine if r.get("conclusion") == "failure") >= 3: print(vid, "skip: 3 failed runs, needs a human"); continue
+        if any(r["status"] in ("queued", "in_progress", "waiting", "pending") for r in mine): print(vid, "skip: run in progress"); return
+        if sum(1 for r in mine if r.get("conclusion") == "failure") >= 3:
+            stuck.append(vid); print(vid, "skip: 3 failed runs, needs a human"); return
         cmd = ["workflow", "run", "publish_ext.yml", "-R", REPO, "-f", f"id={vid}", "-f", f"title_id={tid}", "-f", "dry_run=false", "-f", "min_copies=3"]
         if path: cmd += ["-f", f"doc_path={path}"]
-        if DRY: print(vid, "DRY would dispatch:", " ".join(cmd[3:])); continue
+        if DRY: print(vid, "DRY would dispatch:", " ".join(cmd[3:])); return
         r = gh(*cmd); print(vid, "dispatched" if r.returncode == 0 else "dispatch failed: " + r.stderr[:200])
+    for vid, (tid, path) in sorted(work.items()):
+        try:
+            process(vid, tid, path)
+        except Exception as e:
+            print(vid, "error (skipped this run):", e)
+    if not DRY:
+        try:
+            patch(f"{base}/config/ext_watch?updateMask.fieldPaths=stuck&updateMask.fieldPaths=at", t,
+                  {"fields": {"stuck": {"stringValue": " ".join(sorted(set(stuck)))},
+                              "at": {"integerValue": str(int(time.time() * 1000))}}})
+        except Exception as e:
+            print("stuck list not written:", e)
 def sweep_orphans():
     """temporary part-<id> releases (parallel slices) are deleted by fetch right after use; drop any left > 3h (failed run)"""
     try:

@@ -2,7 +2,6 @@
 // post the sealed card (visible, links under "+"), then run the existing confirm path in auto mode
 // so the whole cycle (title + episodes + pqueue + fetch/publish) runs with no second confirmation.
 // Env: FIREBASE_SA, SEAL_KEY, GH_TOKEN.
-import { execFileSync } from 'node:child_process';
 import { fsToken, fsClient, sealEnc, sv, iv, strField, intField } from './fs.mjs';
 
 const { token, project } = await fsToken(process.env.FIREBASE_SA);
@@ -73,10 +72,11 @@ for (const j of jobs) {
     })),
   });
   const t0 = Date.now();
+  // run the existing confirm path in-process (no subprocess: its output and errors stay visible)
   try {
-    execFileSync('sh', ['-c', `node tools/support_intake.mjs confirm ${amid} auto > /tmp/sc.log 2>&1`], { env: process.env });
-  } catch (e) { console.error('confirm exit:', String(e.message).slice(0, 200)); }
-  try { console.log('confirm log:', (await import('node:fs')).readFileSync('/tmp/sc.log', 'utf8').trim().slice(-900)); } catch {}
+    process.argv = ['node', 'tools/support_intake.mjs', 'confirm', amid, 'auto'];
+    await import('./support_intake.mjs?run=' + Date.now());
+  } catch (e) { console.error('confirm failed:', String(e && e.stack || e).slice(0, 400)); }
   const took = Math.round((Date.now() - t0) / 1000);
   await note('queued', { card: sv(mid), queuedAt: iv(Date.now()), tookSec: iv(took) });
   console.log(jid, 'queued in', took, 's:', title, pick.length, 'link(s)');

@@ -24,6 +24,10 @@ for d in (req("GET", base + "/pqueue") or {}).get("documents", []):
     if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
         req("DELETE", base + "/" + d["name"].split("/documents/")[1])
 print("pre-clean done")
+_dbg = [d for d in (req("GET", base + "/titles") or {}).get("documents", []) if "Big Buck" in json.dumps(d.get("fields", {}).get("name", {}))]
+for d in _dbg:
+    print("leftover title:", d["name"].split("/")[-1], json.dumps(d.get("fields", {}).get("tmdbId", {})))
+print("titles total:", len((req("GET", base + "/titles") or {}).get("documents", [])))
 
 # save existing prep_sites (feature is new; likely absent)
 old_sites = req("GET", base + "/hub/prep_sites")

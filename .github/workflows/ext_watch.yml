@@ -34,6 +34,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
+      - name: التهيئة card poster (prepjobs confirm -> adminsupport card)
+        env:
+          SEAL_KEY: ${{ secrets.SEAL_KEY }}
+        run: node tools/prep_card.mjs
       - name: title self-check (schema, home section, stale mirrors)
         env:
           SEAL_KEY: ${{ secrets.SEAL_KEY }}

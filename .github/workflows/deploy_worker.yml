@@ -1,0 +1,20 @@
+name: deploy-worker
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout filmko-source
+        uses: actions/checkout@v4
+        with:
+          repository: maser0000000-cell/filmko-source
+          ref: prep-2.7.10
+          token: ${{ secrets.SOURCE_PAT }}
+          path: src
+      - name: wrangler deploy
+        working-directory: src/worker-cron
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 03f0c72aa6bcf6f094357d84e6429953
+        run: npx --yes wrangler@latest deploy

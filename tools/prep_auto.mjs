@@ -16,7 +16,6 @@ async function alive(u) {
   for (const method of ['GET']) {
     try {
       const r = await fetch(u, { method, headers: { Range: 'bytes=0-1', 'User-Agent': 'Mozilla/5.0' }, redirect: 'follow', signal: AbortSignal.timeout(12000) });
-      console.log('probe', r.status, u.slice(0, 90));
       if (r.status < 400) { try { await r.body?.cancel(); } catch {} return true; }
     } catch (e) { console.log('probe err', String(e.message).slice(0, 60), u.slice(0, 90)); }
   }
@@ -63,18 +62,21 @@ for (const j of jobs) {
     })),
   });
   // one-tap confirm already given in the app -> run the existing confirm path in auto mode
+  // honest provenance: the admin approved once in the app (prepjob.approvedAt); this message is the
+  // system carrying that approval forward, never a forged admin message
   const amid = newId('m');
   await fs.createDoc('adminsupport/main/msgs', amid, {
-    from: sv('admin'), at: iv(Date.now() + 1),
-    _c: sv(sealEnc(SEAL, amid, { from: 'admin', diag: false, att: [], text: '', confirm: `${card.cid}|${tmdbId}|${ctype}` })),
+    from: sv('system'), at: iv(Date.now() + 1),
+    _c: sv(sealEnc(SEAL, amid, {
+      from: 'system', auto: true, prepjob: jid, diag: false, att: [], text: '',
+      confirm: `${card.cid}|${tmdbId}|${ctype}`,
+    })),
   });
-  const chk = await fs.getDoc(`adminsupport/main/msgs/${amid}`);
-  console.log('admin msg check:', chk ? JSON.stringify(chk.fields?.from || null) : 'MISSING');
   const t0 = Date.now();
   try {
     execFileSync('sh', ['-c', `node tools/support_intake.mjs confirm ${amid} auto > /tmp/sc.log 2>&1`], { env: process.env });
   } catch (e) { console.error('confirm exit:', String(e.message).slice(0, 200)); }
-  try { console.log('confirm log:', (await import('node:fs')).readFileSync('/tmp/sc.log', 'utf8').trim().slice(-900)); try { console.log('trace:', (await import('node:fs')).readFileSync('/tmp/sc_trace.log', 'utf8').trim().slice(-300)); } catch {} } catch {}
+  try { console.log('confirm log:', (await import('node:fs')).readFileSync('/tmp/sc.log', 'utf8').trim().slice(-900)); } catch {}
   const took = Math.round((Date.now() - t0) / 1000);
   await note('queued', { card: sv(mid), queuedAt: iv(Date.now()), tookSec: iv(took) });
   console.log(jid, 'queued in', took, 's:', title, pick.length, 'link(s)');

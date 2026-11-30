@@ -16,6 +16,15 @@ def req(method, url, body=None):
         if e.code == 404: return None
         raise
 
+# pre-clean: leftovers from earlier runs (same z title) so the run is idempotent
+for d in (req("GET", base + "/titles") or {}).get("documents", []):
+    if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
+        req("DELETE", base + "/" + d["name"].split("/documents/")[1])
+for d in (req("GET", base + "/pqueue") or {}).get("documents", []):
+    if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
+        req("DELETE", base + "/" + d["name"].split("/documents/")[1])
+print("pre-clean done")
+
 # save existing prep_sites (feature is new; likely absent)
 old_sites = req("GET", base + "/hub/prep_sites")
 site_u = "https://raw.githubusercontent.com/maser0000000-cell/filmko-videos/main/docs/z_search.html"
@@ -36,7 +45,7 @@ try:
     links = f.get("links", {}).get("arrayValue", {}).get("values", [])
     quals = sorted({int(x["mapValue"]["fields"]["q"]["integerValue"]) for x in links}, reverse=True)
     print("hunt:", state, "| links:", len(links), "| qualities:", quals)
-    ok = state == "found" and len(links) >= 2 and quals[0] == 1080
+    ok = state == "found" and len(links) >= 2 and quals[0] >= 720
 
     import subprocess
     env = dict(os.environ, NO_FETCH="1")

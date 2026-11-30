@@ -63,6 +63,7 @@ for (const j of jobs) {
     })),
   });
   // one-tap confirm already given in the app -> run the existing confirm path in auto mode
+  await fs.patchDoc(`prepjobs/${jid}`, { card: sv(mid) }, ['card']);   // the confirm path reads the card from here
   // no chat message carries the approval: the prepjob itself holds the admin's own tap (approvedAt)
   say('confirm: starting prepjob=' + jid);
   try {

@@ -12,6 +12,10 @@ ext_public_url() { # provider base filename -> canonical public url for gitlab/h
   esac
 }
 
+# Direct public URLs for private-API providers are produced at upload time by
+# upload_one itself (pcloud publink, kdrive share link, mediafire link),
+# so ext_public_url has no static form for them.
+
 upload_one() { # provider cred base file -> prints public url
   local prov="$1" cred="$2" base="$3" f="$4" resp fid
   case "$prov" in
@@ -34,6 +38,32 @@ HfApi(token=tok).upload_file(path_or_fileobj=path, path_in_repo=path.split("/")[
                              repo_id=repo, repo_type="dataset")
 PY
       printf '%s\n' "https://huggingface.co/datasets/$base/resolve/main/$(basename "$f")" ;;
+    pcloud) # cred=token base=https://eapi.pcloud.com ; publink download url
+      resp="$(curl -sf --retry 2 --retry-delay 3 -F "file=@$f" \
+        "$base/uploadfile?auth=$cred&folderid=0&filename=$(basename "$f")&nopartial=1")" || return 1
+      fid="$(printf '%s' "$resp" | jq -r '.metadata[0].fileid // empty')"; [ -n "$fid" ] || return 1
+      resp="$(curl -sf "$base/getpublinkdownload?auth=$cred&fileid=$fid")" || return 1
+      printf '%s\n' "$(printf '%s' "$resp" | jq -r '.hosts[0] as $h | .path as $p | "https://" + $h + $p')" ;;
+    kdrive) # cred=api token base=drive_id ; public share link
+      resp="$(curl -sf --retry 2 --retry-delay 3 -X POST -H "Authorization: Bearer $cred" -H 'Content-Type: application/octet-stream' \
+        --data-binary @"$f" "https://api.infomaniak.com/2/drive/$base/files/0/upload?file_name=$(basename "$f" | jq -sRr @uri)&total_size=$(stat -c%s "$f")")" || return 1
+      fid="$(printf '%s' "$resp" | jq -r '.id // empty')"; [ -n "$fid" ] || return 1
+      resp="$(curl -sf -X POST -H "Authorization: Bearer $cred" -H 'Content-Type: application/json' -d '{"can_edit":false,"block_downloads":false}' \
+        "https://api.infomaniak.com/2/drive/$base/files/$fid/link")" || return 1
+      printf '%s\n' "$(printf '%s' "$resp" | jq -r '.url // empty')" ;;
+    cloudinary) # cred=api_key:api_secret base=cloud_name ; signed raw upload, direct url
+      local ck cs ts sig pub
+      ck="${cred%%:*}"; cs="${cred#*:}"; [ "$ck" != "$cs" ] || { echo "cloudinary cred must be key:secret" >&2; return 1; }
+      ts="$(date +%s)"; pub="filmko/$ID/$(basename "$f" | tr -c 'A-Za-z0-9._-' '_')"
+      sig="$(printf 'public_id=%s&timestamp=%s%s' "$pub" "$ts" "$cs" | openssl dgst -sha1 -hex | awk '{print $NF}')"
+      resp="$(curl -sf --retry 2 --retry-delay 3 -F "file=@$f" -F "public_id=$pub" -F "timestamp=$ts" -F "api_key=$ck" -F "signature=$sig" \
+        "https://api.cloudinary.com/v1_1/$base/raw/upload")" || return 1
+      printf '%s\n' "$(printf '%s' "$resp" | jq -r '.secure_url // empty')" ;;
+    mediafire) # cred=session_token base=unused ; returns file page url (api normal_download resolved at probe time)
+      resp="$(curl -sf --retry 2 --retry-delay 3 -F "Filedata=@$f" \
+        "https://www.mediafire.com/api/1.5/upload/simple.php?session_token=$cred")" || return 1
+      fid="$(printf '%s' "$resp" | sed -n 's:.*<key>\([^<]*\)</key>.*:\1:p' | head -1)"; [ -n "$fid" ] || return 1
+      printf '%s\n' "https://www.mediafire.com/file/$fid/$(basename "$f")" ;;
     *) echo "unknown provider $prov" >&2; return 1 ;;
   esac
 }

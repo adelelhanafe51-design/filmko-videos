@@ -5,6 +5,7 @@
  A rebuilt copy is registered in vmirrors ONLY after it is re-downloaded and its SHA-256 equals the source copy's hash.
  Old URLs are never removed unless the replacement passed the hash check. Env: FIREBASE_SA, EXT_TARGETS, GH_TOKEN, REPO.
  Flags: --dry (probe+report only, no uploads/writes), --only <id> (one video id), --hash-sample N (fully hash N copies/run)."""
+import re
 import os, sys, json, time, hashlib, subprocess, urllib.request, urllib.parse, urllib.error
 DRY = "--dry" in sys.argv
 ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
@@ -23,9 +24,33 @@ def fsget(url, t):
     return json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + t})))
 def provider(u):
     h = urllib.parse.urlparse(u).netloc
+    if "pcloud" in h: return "pcloud"
+    if "infomaniak" in h: return "kdrive"
+    if "mediafire" in h: return "mediafire"
+    if "cloudinary" in h: return "cloudinary"
     return "gitlab" if "gitlab" in h else "pixeldrain" if "pixeldrain" in h else "hf" if "huggingface" in h else "other"
+
+def resolve(u):
+    """Resolve indirect provider URLs to a direct-download URL before probing.
+    mediafire file pages -> API normal_download link."""
+    if provider(u) != "mediafire":
+        return u
+    m = re.search(r"mediafire\.com/file/([a-z0-9]+)", u)
+    if not m:
+        return u
+    t = targets().get("mediafire")
+    if not t:
+        return u
+    try:
+        api = ("https://www.mediafire.com/api/1.5/file/get_links.php?link_type=normal_download&session_token="
+               + t[1] + "&quick_key=" + m.group(1) + "&response_format=json")
+        j = json.load(urllib.request.urlopen(api, timeout=30))
+        return j["response"]["links"][0]["normal_download"]
+    except Exception:
+        return u
 def probe(u):
     """-> (alive, size). Ranged GET of 1 KB (counts as a download for Pixeldrain's expiry timer)."""
+    u = resolve(u)
     try:
         r = urllib.request.Request(u, headers={"Range": "bytes=0-1023", "User-Agent": "filmko-care"})
         with urllib.request.urlopen(r, timeout=60) as x:
@@ -36,6 +61,7 @@ def probe(u):
     except Exception:
         return False, 0
 def sha_of(u, path):
+    u = resolve(u)
     h = hashlib.sha256(); n = 0
     r = urllib.request.Request(u, headers={"User-Agent": "filmko-care"})
     with urllib.request.urlopen(r, timeout=900) as x, open(path, "wb") as f:

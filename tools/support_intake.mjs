@@ -41,10 +41,11 @@ const inner = sealDec(SEAL, MSG_ID, strField(msg, '_c'));
 // a system-carried confirm counts only with auto=true and the prepjob the admin actually approved
 if (strField(msg, 'from') === 'system') {
   if (inner.auto !== true || !inner.prepjob) { console.log('skip: system message without a prepjob approval'); process.exit(0); }
+  // the approval is the admin's own tap in the app, recorded as approvedAt on the prepjob
   const pj = await fs.getDoc(`prepjobs/${inner.prepjob}`);
-  const pjState = strField(pj, 'state');
-  if (!pj || !['searching', 'found', 'approved'].includes(pjState)) {
-    console.log('skip: prepjob not approved by the admin (' + pjState + ')');
+  const approvedAt = pj ? Number(pj.fields?.approvedAt?.integerValue || 0) : 0;
+  if (!pj || !approvedAt) {
+    console.log('skip: prepjob has no recorded admin approval');
     process.exit(0);
   }
 }

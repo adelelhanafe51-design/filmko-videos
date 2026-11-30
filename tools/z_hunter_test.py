@@ -23,6 +23,8 @@ sites = [{"mapValue": {"fields": {"u": {"stringValue": site_u}, "pat": {"stringV
 req("PATCH", base + "/hub/prep_sites", {"fields": {"sites": {"arrayValue": {"values": sites}}}})
 req("PATCH", base + "/prepjobs/z-hunt-1", {"fields": {
     "name": {"stringValue": "Big Buck Bunny"}, "kind": {"stringValue": "movie"},
+    "title": {"stringValue": "Big Buck Bunny"}, "type": {"stringValue": "movie"},
+    "tmdbId": {"integerValue": 10378}, "year": {"stringValue": "2008"},
     "state": {"stringValue": "searching"}, "created": {"integerValue": int(time.time())}}})
 card_mid = [None]
 try:
@@ -33,25 +35,43 @@ try:
     links = f.get("links", {}).get("arrayValue", {}).get("values", [])
     quals = sorted({int(x["mapValue"]["fields"]["q"]["integerValue"]) for x in links}, reverse=True)
     print("hunt:", state, "| links:", len(links), "| qualities:", quals)
-    ok = state == "confirm" and len(links) >= 2 and quals[0] == 1080
+    ok = state == "found" and len(links) >= 2 and quals[0] == 1080
 
-    # stage 2: card poster (TMDb identity + sealed card in adminsupport)
     import subprocess
-    r = subprocess.run(["node", "tools/prep_card.mjs"], capture_output=True, text=True)
-    print("card stage:", (r.stdout or r.stderr).strip()[-200:])
+    env = dict(os.environ, NO_FETCH="1")
+    r = subprocess.run(["node", "tools/prep_auto.mjs"], capture_output=True, text=True, env=env)
+    print("auto:", (r.stdout or r.stderr).strip()[-300:])
     job = req("GET", base + "/prepjobs/z-hunt-1")
-    card_mid[0] = job.get("fields", {}).get("card", {}).get("stringValue", "")
-    ok = ok and bool(card_mid[0])
-    if card_mid[0]:
-        msg = req("GET", base + "/adminsupport/main/msgs/" + card_mid[0])
-        ok = ok and bool(msg and msg.get("fields", {}).get("_c", {}).get("stringValue"))
-        print("card msg sealed:", bool(ok))
+    f = job.get("fields", {})
+    st2 = f.get("state", {}).get("stringValue")
+    took = f.get("tookSec", {}).get("integerValue")
+    card_mid[0] = f.get("card", {}).get("stringValue", "")
+    print("queued:", st2, "| tookSec:", took, "| card:", bool(card_mid[0]))
+    ok = ok and st2 == "queued" and bool(card_mid[0])
+    pq = req("GET", base + "/pqueue") or {}
+    my_job = [d for d in pq.get("documents", []) if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378]
+    print("pqueue jobs:", len(my_job))
+    ok = ok and bool(my_job)
+    titles = (req("GET", base + "/titles") or {}).get("documents", [])
+    ztitle = [d for d in titles if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378]
+    print("title created:", len(ztitle))
+    ok = ok and bool(ztitle)
     print("Z-HUNTER-TEST:", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 finally:
     req("DELETE", base + "/prepjobs/z-hunt-1")
     if card_mid[0]:
         req("DELETE", base + "/adminsupport/main/msgs/" + card_mid[0])
+    pq = req("GET", base + "/pqueue") or {}
+    for d in pq.get("documents", []):
+        if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
+            req("DELETE", base + "/" + d["name"].split("/documents/")[1])
+            for it in d.get("fields", {}).get("items", {}).get("arrayValue", {}).get("values", []):
+                iid = it["mapValue"]["fields"]["id"]["stringValue"]
+                req("DELETE", base + "/pjstatus/" + iid)
+    for d in (req("GET", base + "/titles") or {}).get("documents", []):
+        if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
+            req("DELETE", base + "/" + d["name"].split("/documents/")[1])
     if old_sites is None:
         req("DELETE", base + "/hub/prep_sites")
     else:

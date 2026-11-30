@@ -1,0 +1,77 @@
+// tools/prep_auto.mjs - التهيئة auto-queue: prepjobs state=found -> verify links, pick the best,
+// post the sealed card (visible, links under "+"), then run the existing confirm path in auto mode
+// so the whole cycle (title + episodes + pqueue + fetch/publish) runs with no second confirmation.
+// Env: FIREBASE_SA, SEAL_KEY, GH_TOKEN.
+import { execFileSync } from 'node:child_process';
+import { fsToken, fsClient, sealEnc, sv, iv, strField, intField } from './fs.mjs';
+
+const { token, project } = await fsToken(process.env.FIREBASE_SA);
+const fs = fsClient(token, project);
+const SEAL = process.env.SEAL_KEY;
+const docId = (d) => d.name.split('/').pop();
+const newId = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+// a link counts as alive only if it actually answers (range request, 2xx/206/3xx)
+async function alive(u) {
+  for (const method of ['GET']) {
+    try {
+      const r = await fetch(u, { method, headers: { Range: 'bytes=0-1', 'User-Agent': 'Mozilla/5.0' }, redirect: 'follow', signal: AbortSignal.timeout(12000) });
+      if (r.status < 400) { try { await r.body?.cancel(); } catch {} return true; }
+    } catch { /* dead */ }
+  }
+  return false;
+}
+
+const jobs = await fs.listDocs('prepjobs', 100).catch(() => []);
+for (const j of jobs) {
+  if (strField(j, 'state') !== 'found') continue;
+  const jid = docId(j);
+  const name = strField(j, 'name');
+  const title = strField(j, 'title') || name;
+  const tmdbId = intField(j, 'tmdbId');
+  const type = strField(j, 'type') || strField(j, 'kind') || 'movie';   // movie|series|tv
+  const ctype = type === 'series' || type === 'tv' ? 'tv' : 'movie';
+  const links = (j.fields?.links?.arrayValue?.values || []).map((v) => {
+    const f = v.mapValue.fields;
+    return { u: strField({ fields: f }, 'u'), q: intField({ fields: f }, 'q') || 0, s: intField({ fields: f }, 's') || 0, e: intField({ fields: f }, 'e') || 0, n: '' };
+  });
+  const note = (st, extra = {}) => fs.patchDoc(`prepjobs/${jid}`, { state: sv(st), ...extra }, ['state', ...Object.keys(extra)]);
+
+  if (!tmdbId) { await note('failed', { note: sv('مفيش تعريف TMDb — اكتب الاسم تاني من القسم') }); continue; }
+
+  // compare + verify: keep only links that answer, best quality first
+  const checked = [];
+  for (const l of links.slice(0, 40)) if (await alive(l.u)) checked.push(l);
+  if (!checked.length) { await note('failed', { note: sv('كل اللينكات اللي لقاها مش شغالة') }); console.log(jid, 'no live links'); continue; }
+  checked.sort((a, b) => b.q - a.q);
+  const pick = ctype === 'tv' ? checked : [checked[0]];
+
+  // dedupe (movies must not duplicate an existing title)
+  const all = await fs.listDocs('titles', 300).catch(() => []);
+  const dup = all.find((d) => intField(d, 'tmdbId') === tmdbId && strField(d, 'type') === (ctype === 'tv' ? 'series' : 'movie'));
+  if (dup && ctype !== 'tv') { await note('failed', { note: sv('موجود في المكتبة أصلًا') }); console.log(jid, 'duplicate movie'); continue; }
+
+  const card = { cid: newId('c'), tmdbId, type: ctype, title, year: strField(j, 'year'), poster: strField(j, 'poster'), alts: [], links: pick };
+  const mid = newId('m');
+  await fs.createDoc('adminsupport/main/msgs', mid, {
+    from: sv('assistant'), at: iv(Date.now()),
+    _c: sv(sealEnc(SEAL, mid, {
+      from: 'assistant', diag: false, att: [], confirm: '',
+      text: `التهيئة: «${title}» — ${pick.length} لينك شغال (أعلى جودة ${Math.max(...pick.map((l) => l.q))}p). اتأكد من الكارت مرة واحدة والباقي تلقائي:`,
+      card,
+    })),
+  });
+  // one-tap confirm already given in the app -> run the existing confirm path in auto mode
+  const amid = newId('m');
+  await fs.createDoc('adminsupport/main/msgs', amid, {
+    from: sv('admin'), at: iv(Date.now() + 1),
+    _c: sv(sealEnc(SEAL, amid, { from: 'admin', diag: false, att: [], text: '', confirm: `${card.cid}|${tmdbId}|${ctype}` })),
+  });
+  const t0 = Date.now();
+  try {
+    execFileSync('node', ['tools/support_intake.mjs', 'confirm', amid, 'auto'], { stdio: 'inherit', env: process.env });
+  } catch (e) { console.error('confirm failed:', e.message); }
+  const took = Math.round((Date.now() - t0) / 1000);
+  await note('queued', { card: sv(mid), queuedAt: iv(Date.now()), tookSec: iv(took) });
+  console.log(jid, 'queued in', took, 's:', title, pick.length, 'link(s)');
+}

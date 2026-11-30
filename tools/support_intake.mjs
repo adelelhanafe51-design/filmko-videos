@@ -7,6 +7,7 @@ import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from 
 
 const KIND = process.argv[2];
 const MSG_ID = process.argv[3];
+const AUTO = process.argv[4] === 'auto';   // التهيئة: تأكيد واحد بس، والباقي تلقائي (مسلسل كمان)
 if (!['match', 'confirm', 'status'].includes(KIND) || !MSG_ID) {
   console.error('usage: node support_intake.mjs match|confirm|status <msg_id>');
   process.exit(1);
@@ -234,7 +235,7 @@ if (type === 'series') {
 if (!titleId) titleId = newId('t');
 
 // series stage 1: compute the mapping and ask for a second tap; nothing is created or queued yet
-if (type === 'series' && (card.links || []).length && !card.stage) {
+if (type === 'series' && (card.links || []).length && !card.stage && !AUTO) {
   const eps1 = attached ? await fs.listDocs(`titles/${titleId}/episodes`, 300).catch(() => []) : [];
   const mx = {};
   for (const d of eps1) { const m = docId(d).match(/^s(\d+)e(\d+)$/i); if (m) mx[+m[1]] = Math.max(mx[+m[1]] || 0, +m[2]); }
@@ -319,7 +320,7 @@ console.log(`pqueue/${jobId} queued: ${items.length} item(s)`);
 
 // trigger the worker immediately, one fetch per item
 const GH = process.env.GH_TOKEN;
-for (const it of items) {
+for (const it of (process.env.NO_FETCH ? [] : items)) {
   const r = await fetch('https://api.github.com/repos/maser0000000-cell/filmko-videos/actions/workflows/fetch.yml/dispatches', {
     method: 'POST',
     headers: { Authorization: `Bearer ${GH}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },

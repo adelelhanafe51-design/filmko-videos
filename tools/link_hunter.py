@@ -126,15 +126,16 @@ def main():
             links = hunt_site(u, pat, name, kind, log)
             if links:
                 break
-        state = "confirm" if links else "failed"
+        state = "found" if links else "failed"
         body = {"fields": {
             "state": {"stringValue": state},
             "links": {"arrayValue": {"values": [{"mapValue": {"fields": {
                 "u": {"stringValue": x["u"]}, "q": {"integerValue": x["q"]},
                 "s": {"integerValue": x["s"]}, "e": {"integerValue": x["e"]}}}} for x in links[:200]]}},
             "log": {"arrayValue": {"values": [{"stringValue": x[:200]} for x in log[-20:]]}},
+            "foundAt": {"integerValue": int(time.time() * 1000)},
         }}
-        mask = "updateMask.fieldPaths=state&updateMask.fieldPaths=links&updateMask.fieldPaths=log"
+        mask = "updateMask.fieldPaths=state&updateMask.fieldPaths=links&updateMask.fieldPaths=log&updateMask.fieldPaths=foundAt"
         if DRY:
             print(jid, name, kind, state, len(links), log[-3:])
             continue

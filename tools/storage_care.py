@@ -24,6 +24,20 @@ def fsget(url, t):
     return json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + t})))
 def provider(u):
     h = urllib.parse.urlparse(u).netloc
+    if u.startswith("kd://"): return "kdrive"
+    if u.startswith("kd://"):
+        t = targets().get("kdrive")
+        if not t:
+            return u
+        try:
+            parts = u[5:].split("/")
+            req = urllib.request.Request(
+                "https://api.infomaniak.com/2/drive/" + parts[0] + "/files/" + parts[1] + "/download",
+                headers={"Authorization": "Bearer " + t[1]})
+            r = urllib.request.urlopen(req, timeout=30)
+            return r.geturl()
+        except Exception:
+            return u
     if u.startswith("tg://"): return "telegram"
     if "pcloud" in h: return "pcloud"
     if "infomaniak" in h: return "kdrive"

@@ -46,13 +46,11 @@ PY
       pcode="$(curl -sf "$base/getfilepublink?auth=$cred&fileid=$fid" | jq -r '.code // empty')"; [ -n "$pcode" ] || return 1
       resp="$(curl -sf "$base/getpublinkdownload?auth=$cred&code=$pcode")" || return 1
       printf '%s\n' "$(printf '%s' "$resp" | jq -r '.hosts[0] as $h | .path as $p | "https://" + $h + $p')" ;;
-    kdrive) # cred=api token base=drive_id ; public share link
+    kdrive) # cred=api token base=drive_id ; no tokenless direct url: register kd://drive/fileid, storage_care resolves via API
       resp="$(curl -sf --retry 2 --retry-delay 3 -X POST -H "Authorization: Bearer $cred" -H 'Content-Type: application/octet-stream' \
-        --data-binary @"$f" "https://api.infomaniak.com/2/drive/$base/files/0/upload?file_name=$(basename "$f" | jq -sRr @uri)&total_size=$(stat -c%s "$f")")" || return 1
-      fid="$(printf '%s' "$resp" | jq -r '.id // empty')"; [ -n "$fid" ] || return 1
-      resp="$(curl -sf -X POST -H "Authorization: Bearer $cred" -H 'Content-Type: application/json' -d '{"can_edit":false,"block_downloads":false}' \
-        "https://api.infomaniak.com/2/drive/$base/files/$fid/link")" || return 1
-      printf '%s\n' "$(printf '%s' "$resp" | jq -r '.url // empty')" ;;
+        --data-binary @"$f" "https://api.infomaniak.com/2/drive/$base/upload?directory_id=1&file_name=$(basename "$f" | jq -sRr @uri)&total_size=$(stat -c%s "$f")")" || return 1
+      fid="$(printf '%s' "$resp" | jq -r '.data.id // empty')"; [ -n "$fid" ] || return 1
+      printf '%s\n' "kd://$base/$fid" ;;
     cloudinary) # cred=api_key:api_secret base=cloud_name ; signed raw upload, direct url
       local ck cs ts sig pub
       ck="${cred%%:*}"; cs="${cred#*:}"; [ "$ck" != "$cs" ] || { echo "cloudinary cred must be key:secret" >&2; return 1; }

@@ -19,5 +19,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
+      - name: debug intake output
+        run: node tools/support_intake.mjs confirm no-such-msg; echo "exit=$?"
       - name: seed z prepjob + z site, run hunter, verify, purge
         run: python3 tools/z_hunter_test.py

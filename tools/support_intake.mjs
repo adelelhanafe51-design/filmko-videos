@@ -36,7 +36,7 @@ async function setIdle() {
 // ---- load and validate the triggering message ----
 const msg = await fs.getDoc(`adminsupport/main/msgs/${MSG_ID}`);
 if (!msg || strField(msg, 'from') !== 'admin') {
-  console.log('skip: not an admin message (or missing)'); trace('exit: not-admin');
+  console.log('skip: not an admin message (or missing)'); trace('exit: not-admin id=' + MSG_ID + ' msg=' + (msg ? ('yes from=' + String(strField(msg,'from'))) : 'no'));
   process.exit(0);
 }
 const inner = sealDec(SEAL, MSG_ID, strField(msg, '_c'));

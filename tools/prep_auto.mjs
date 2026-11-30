@@ -16,8 +16,9 @@ async function alive(u) {
   for (const method of ['GET']) {
     try {
       const r = await fetch(u, { method, headers: { Range: 'bytes=0-1', 'User-Agent': 'Mozilla/5.0' }, redirect: 'follow', signal: AbortSignal.timeout(12000) });
+      console.log('probe', r.status, u.slice(0, 90));
       if (r.status < 400) { try { await r.body?.cancel(); } catch {} return true; }
-    } catch { /* dead */ }
+    } catch (e) { console.log('probe err', String(e.message).slice(0, 60), u.slice(0, 90)); }
   }
   return false;
 }

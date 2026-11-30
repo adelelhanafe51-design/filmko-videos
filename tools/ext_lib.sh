@@ -16,8 +16,10 @@ upload_one() { # provider cred base file -> prints public url
   local prov="$1" cred="$2" base="$3" f="$4" resp fid
   case "$prov" in
     gitlab)
-      curl -sf -X PUT -H "PRIVATE-TOKEN: $cred" -H 'Content-Type: application/octet-stream' \
-        -T "$f" "$base/filmko/$ID/$(basename "$f")" >/dev/null || return 1
+      local gcode
+      gcode="$(curl -s -o /tmp/gl_resp.txt -w '%{http_code}' --retry 2 --retry-delay 3 -X PUT -H "PRIVATE-TOKEN: $cred" -H 'Content-Type: application/octet-stream' \
+        -T "$f" "$base/filmko/$ID/$(basename "$f")")" || gcode="curl-fail"
+      case "$gcode" in 2*) : ;; *) echo "gitlab upload HTTP $gcode: $(head -c 200 /tmp/gl_resp.txt 2>/dev/null | tr -d '\r\n')" >&2; return 1 ;; esac
       printf '%s\n' "$base/filmko/$ID/$(basename "$f")" ;;
     pixeldrain)
       resp="$(curl -sf -u ":$cred" -F "file=@$f" "$base/file")" || return 1

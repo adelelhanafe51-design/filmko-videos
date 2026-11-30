@@ -9,8 +9,8 @@ import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from 
 const KIND = process.argv[2];
 const MSG_ID = process.argv[3];
 const AUTO = process.argv[4] === 'auto';   // التهيئة: تأكيد واحد بس، والباقي تلقائي (مسلسل كمان)
-if (!['match', 'confirm', 'status'].includes(KIND) || !MSG_ID) {
-  console.error('usage: node support_intake.mjs match|confirm|status <msg_id>');
+if (!['match', 'confirm', 'status', 'prep'].includes(KIND) || !MSG_ID) {
+  say('usage: node support_intake.mjs match|confirm|status|prep <id> [auto]');
   process.exit(1);
 }
 
@@ -35,22 +35,12 @@ async function setIdle() {
 
 // ---- load and validate the triggering message ----
 const msg = await fs.getDoc(`adminsupport/main/msgs/${MSG_ID}`);
-if (!msg || !['admin', 'system'].includes(strField(msg, 'from'))) {
+if (!msg || strField(msg, 'from') !== 'admin') {
   say('skip: not an admin message (or missing)');
   process.exit(0);
 }
 const inner = sealDec(SEAL, MSG_ID, strField(msg, '_c'));
-// a system-carried confirm counts only with auto=true and the prepjob the admin actually approved
-if (strField(msg, 'from') === 'system') {
-  if (inner.auto !== true || !inner.prepjob) { say('skip: system message without a prepjob approval'); process.exit(0); }
-  // the approval is the admin's own tap in the app, recorded as approvedAt on the prepjob
-  const pj = await fs.getDoc(`prepjobs/${inner.prepjob}`);
-  const approvedAt = pj ? Number(pj.fields?.approvedAt?.integerValue || 0) : 0;
-  if (!pj || !approvedAt) {
-    say('skip: prepjob has no recorded admin approval');
-    process.exit(0);
-  }
-}
+
 const text = String(inner.text || '');
 
 // ---- kind=status: instant server answer for status questions (no agent involved) ----
@@ -204,9 +194,31 @@ if (KIND === 'match') {
   process.exit(0);
 }
 
+// ---- kind=prep: التهيئة auto-queue. The only approval trusted here is the admin's own tap,
+// recorded by the app as prepjobs/<id>.approvedAt. Nothing is taken from a chat message.
+let prepCardMsg = '';
+if (KIND === 'prep') {
+  const pj = await fs.getDoc(`prepjobs/${MSG_ID}`);
+  const approvedAt = pj ? Number(pj.fields?.approvedAt?.integerValue || 0) : 0;
+  if (!pj || !approvedAt) { say('skip: prepjob has no recorded admin approval'); process.exit(0); }
+  prepCardMsg = strField(pj, 'card');
+  say(`prep: approved prepjob ${MSG_ID} (approvedAt ${approvedAt})`);
+}
+
 // ---- kind=confirm: "<cid>|<tmdbId>|<type>" in the admin message's sealed confirm ----
-const [cid, tmdbId, ctype] = String(inner.confirm || '').split('|');
-if (!cid || !tmdbId) { say('skip: no confirm payload'); process.exit(0); }
+let [cid, tmdbId, ctype] = KIND === 'prep' ? [] : String(inner.confirm || '').split('|');
+if (KIND !== 'prep' && (!cid || !tmdbId)) { say('skip: no confirm payload'); process.exit(0); }
+
+// kind=prep: the card comes from the prepjob itself (posted by the assistant when links were found)
+let card = null, cardMsgId = '';
+if (KIND === 'prep' && prepCardMsg) {
+  const m = await fs.getDoc(`adminsupport/main/msgs/${prepCardMsg}`);
+  if (m) {
+    const di = sealDec(SEAL, prepCardMsg, strField(m, '_c'));
+    if (di.card) { card = di.card; cardMsgId = prepCardMsg; cid = di.card.cid; tmdbId = di.card.tmdbId; ctype = di.card.type; }
+  }
+  if (!card) { say('skip: prepjob card missing'); process.exit(0); }
+}
 
 // idempotent on cid: existing pqueue job with this cid?
 const existing = await fs.listDocs('pqueue', 100).catch(() => []);
@@ -217,9 +229,8 @@ if (existing.some((d) => strField(d, 'cid') === cid)) {
 }
 
 // find the assistant message holding this card
-const msgs = await fs.listDocs('adminsupport/main/msgs', 100);
-let card = null, cardMsgId = '';
-for (const d of msgs) {
+const msgs = KIND === 'prep' ? [] : await fs.listDocs('adminsupport/main/msgs', 100);
+if (!card) for (const d of msgs) {
   if (strField(d, 'from') !== 'assistant') continue;
   try {
     const di = sealDec(SEAL, docId(d), strField(d, '_c'));

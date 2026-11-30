@@ -63,21 +63,10 @@ for (const j of jobs) {
     })),
   });
   // one-tap confirm already given in the app -> run the existing confirm path in auto mode
-  // honest provenance: the admin approved once in the app (prepjob.approvedAt); this message is the
-  // system carrying that approval forward, never a forged admin message
-  const amid = newId('m');
-  await fs.createDoc('adminsupport/main/msgs', amid, {
-    from: sv('system'), at: iv(Date.now() + 1),
-    _c: sv(sealEnc(SEAL, amid, {
-      from: 'system', auto: true, prepjob: jid, diag: false, att: [], text: '',
-      confirm: `${card.cid}|${tmdbId}|${ctype}`,
-    })),
-  });
-  const t0 = Date.now();
-  // run the existing confirm path in-process (no subprocess: its output and errors stay visible)
-  say('confirm: starting for ' + amid + ' prepjob=' + jid);
+  // no chat message carries the approval: the prepjob itself holds the admin's own tap (approvedAt)
+  say('confirm: starting prepjob=' + jid);
   try {
-    process.argv = ['node', 'tools/support_intake.mjs', 'confirm', amid, 'auto'];
+    process.argv = ['node', 'tools/support_intake.mjs', 'prep', jid, 'auto'];
     await import('./support_intake.mjs?run=' + Date.now());
   } catch (e) { say('confirm failed: ' + String(e && e.stack || e).slice(0, 400)); }
   say('confirm: returned');

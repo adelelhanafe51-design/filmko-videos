@@ -25,7 +25,8 @@ req("PATCH", base + "/prepjobs/z-hunt-1", {"fields": {
     "name": {"stringValue": "Big Buck Bunny"}, "kind": {"stringValue": "movie"},
     "title": {"stringValue": "Big Buck Bunny"}, "type": {"stringValue": "movie"},
     "tmdbId": {"integerValue": 10378}, "year": {"stringValue": "2008"},
-    "state": {"stringValue": "searching"}, "created": {"integerValue": int(time.time())}}})
+    "state": {"stringValue": "searching"}, "created": {"integerValue": int(time.time())},
+    "approvedAt": {"integerValue": int(time.time() * 1000)}}})
 card_mid = [None]
 try:
     lh.main()

@@ -105,6 +105,8 @@ def sha_of(u, path):
             if not b: break
             h.update(b); f.write(b); n += len(b)
     return h.hexdigest(), n
+# user decision 2026-12-01: full replication to big providers only; small providers get new files only (uploaded at publish time)
+BIG = set(x for x in os.environ.get("CARE_BIG_PROVIDERS", "gitlab,hf,pixeldrain,telegram").split(",") if x)
 def targets():
     out = {}
     for line in os.environ.get("EXT_TARGETS", "").splitlines():
@@ -151,8 +153,13 @@ def main():
             if len(set(sizes)) > 1: report["size_mismatch"] += 1
             good = [u for u, p, ok, s in res if ok and (not maj or s == maj)]
             have = {p for u, p, ok, s in res if ok and (not maj or s == maj)}
-            lacking = [p for p in tg if p not in have]
+            lacking = [p for p in tg if p in BIG and p not in have]
             outurls = list(urls)
+            # dead copies on small (new-files-only) providers are deregistered, not rebuilt
+            drop = {u for u, p, ok, s in res if not ok and p not in BIG}
+            if drop and not DRY:
+                outurls = [u for u in outurls if u not in drop]; changed = True
+                print(vid, fname, "dropped dead small-provider copies:", sorted({provider(u) for u in drop}))
             if good and lacking and not DRY:
                 tmp = f"/tmp/care_{vid}_{fname}.flk"
                 try:

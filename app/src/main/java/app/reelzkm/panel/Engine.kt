@@ -168,21 +168,21 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             "if(s.indexOf(t)>=0){e[i].click();return 'ok'}}return ''}catch(x){return ''}})()") == "ok"
     }
 
-    /** click the smallest visible element (all same-origin frames too) containing a label; returns "TAG:text || rect || cover" or "" */
-    suspend fun clickLabel(labels: List<String>): String {
+    private fun labelJs(labels: List<String>, doClick: Boolean): String {
         val arr = org.json.JSONArray(labels).toString()
-        val code = """(function(){try{var L=__L__;var best=null;var bl=1e9;var bd=null;
+        return """(function(){try{var L=__L__;var best=null;var bl=1e9;var bd=null;
 function scan(doc){
  var els=doc.querySelectorAll('a,button,div,span,input,p,li,h1,h2,h3,img');
  for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.value||e.alt||e.textContent||'')+'').replace(/\s+/g,' ').trim();
   if(!t||t.length>60)continue;var ok=false;for(var j=0;j<L.length;j++){if(t.indexOf(L[j])>=0)ok=true;}if(!ok)continue;
   var r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;
-  if(t.length<bl){bl=t.length;best=e;bd=doc;}}
+  if(t.length<=bl){bl=t.length;best=e;bd=doc;}}
  var fr=doc.querySelectorAll('iframe');
  for(var k=0;k<fr.length;k++){try{var d=fr[k].contentDocument;if(d)scan(d);}catch(x){}}
 }
 scan(document);
 if(!best)return '';
+try{var cl=best.closest?best.closest('a,button,[role=button],input[type=button],input[type=submit]'):null;if(cl)best=cl;}catch(e){}
 var tx=((best.innerText||best.value||best.alt||best.textContent||'')+'').replace(/\s+/g,' ').trim();
 try{best.scrollIntoView({block:'center'});}catch(e){}
 var r=best.getBoundingClientRect();
@@ -190,10 +190,43 @@ var cov='free';
 try{var top=bd.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
  if(top&&top!==best&&!best.contains(top)&&!top.contains(best)){cov='covered by '+top.tagName+'.'+((top.className||'')+'').slice(0,30)+'#'+(top.id||'');
   try{top.style.pointerEvents='none';}catch(e){}}}catch(e){}
-best.click();
-return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+' || view '+window.innerWidth+'x'+window.innerHeight;
-}catch(x){return ''}})()""".replace("__L__", arr)
-        return js(code)
+if(__CLICK__){best.click();}
+return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+' || css-view '+window.innerWidth+'x'+window.innerHeight+' dpr '+window.devicePixelRatio+' @'+(r.left+r.width/2)+','+(r.top+r.height/2)+','+window.innerWidth;
+}catch(x){return ''}})()""".replace("__L__", arr).replace("__CLICK__", if (doClick) "true" else "false")
+    }
+
+    /** JS click on the smallest matching element (climbs to the nearest a/button) */
+    suspend fun clickLabel(labels: List<String>): String = js(labelJs(labels, true)).substringBefore(" @")
+
+    /** real touch: find the element, then dispatch DOWN/UP MotionEvents at its centre through the WebView */
+    suspend fun tapLabel(labels: List<String>): String {
+        val r = js(labelJs(labels, false))
+        if (r.isBlank()) return ""
+        val pos = r.substringAfter(" @", "")
+        val p = pos.split(",")
+        val cx = p.getOrNull(0)?.toDoubleOrNull()
+        val cy = p.getOrNull(1)?.toDoubleOrNull()
+        val iw = p.getOrNull(2)?.toDoubleOrNull()
+        val w = wv
+        var tapped = false
+        if (cx != null && cy != null && iw != null && iw > 0 && w != null && w.width > 0) {
+            val sc = w.width.toDouble() / iw
+            tapped = tapAt(w, (cx * sc).toFloat(), (cy * sc).toFloat())
+            return r.substringBefore(" @") + " || tap@" + Math.round(cx * sc) + "," + Math.round(cy * sc) + " view-px " + w.width + "x" + w.height + (if (tapped) "" else " (tap failed)")
+        }
+        return r.substringBefore(" @") + " || no tap coords"
+    }
+
+    private suspend fun tapAt(w: WebView, x: Float, y: Float): Boolean {
+        return try {
+            val t = android.os.SystemClock.uptimeMillis()
+            val d = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
+            w.dispatchTouchEvent(d); d.recycle()
+            delay(90)
+            val u = android.view.MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x, y, 0)
+            w.dispatchTouchEvent(u); u.recycle()
+            true
+        } catch (_: Throwable) { false }
     }
 
     /** visible short labels on the page, for diagnostics */
@@ -557,7 +590,7 @@ return out.join('\n');})()"""
             if (found.isNotEmpty()) { log("لقيت ملف مباشر بعد " + sec + "ث: " + found.first().take(90)); break }
             if (sec % 5L == 0L) log("عدّاد $ek +" + sec + "ث — " + txt.take(70))
             if (!clicked && sec >= 3) {
-                val r = web.clickLabel(labels)
+                val r = web.tapLabel(labels)
                 if (r.isNotBlank() && !r.contains("سيتم")) {
                     log("كليك زرار $ek بعد " + sec + "ث: " + r.take(120))
                     clicked = true
@@ -632,21 +665,36 @@ return out.join('\n');})()"""
         fun el() = (System.currentTimeMillis() - t0) / 1000
         log("البوابة: أنا على " + web.url().take(90))
         log("مراقبة window.open: " + web.js(OPENJS))
-        val c1 = web.clickLabel(listOf("شاهد وحمل", "شاهد و حمل"))
-        if (c1.isNotBlank()) log("كليك 1 على عنصر: " + c1.take(60) + " — في صفحة " + web.url().take(70))
+        val filmUrl = web.url()
+        val l1 = listOf("شاهد وحمل", "شاهد و حمل")
+        log("الشاشة: " + web.js("(function(){return window.innerWidth+'x'+window.innerHeight+' CSS px, dpr '+window.devicePixelRatio})()") + " — WebView " + (web.wv?.width ?: 0) + "x" + (web.wv?.height ?: 0) + " px")
+        var c1 = web.tapLabel(l1)
+        if (c1.isNotBlank()) log("كليك 1 (لمس حقيقي) على: " + c1.take(170))
         else log("كليك 1: مفيش عنصر «شاهد وحمل» في صفحة " + web.url().take(80) + " — أزرار الصفحة: " + web.labelsDump().take(200))
-        delay(2000)
+        delay(3000)
         drain(web, log, cands)
+        fun moved(): Boolean = web.url() != filmUrl
+        if (!moved() && c1.isNotBlank()) {
+            log("اللمس ما نقلش الصفحة — بجرب كليك JS على نفس العنصر")
+            c1 = web.clickLabel(l1)
+            log("كليك 1 (JS): " + c1.take(120))
+            delay(3000)
+            drain(web, log, cands)
+        }
         log("بعد الكليك الأول الصفحة: " + web.url().take(110))
+        if (!moved() && !web.js(TXTJS).contains("سيتم")) {
+            log("✗ كليك 1 فشل: الصفحة لسه صفحة الفيلم (مش معناها إن الزرار الأحمر مفقود) — الأزرار: " + web.labelsDump().take(200))
+            return
+        }
         // نفضل على صفحة البوابة: العدّاد والزرار الأحمر «مشاهدة وتحميل» هناك. ممنوع رجوع.
         val s1 = System.currentTimeMillis()
         var redClicked = false
         while (System.currentTimeMillis() - s1 < 20_000L) {
             val sec = (System.currentTimeMillis() - s1) / 1000
             cleanAds(web, log)
-            val r = step(log, "الزرار الأحمر", "") { web.clickLabel(listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل")) }
+            val r = step(log, "الزرار الأحمر", "") { web.tapLabel(listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل")) }
             if (r.isNotBlank() && !r.contains("سيتم")) {
-                log("كليك الزرار الأحمر بعد " + sec + "ث على عنصر: " + r.take(60))
+                log("كليك (لمس) الزرار الأحمر بعد " + sec + "ث: " + r.take(170))
                 redClicked = true
                 break
             }
@@ -654,7 +702,7 @@ return out.join('\n');})()"""
             if (sec % 5L == 0L) log("انتظار صفحة البوابة +" + sec + "ث — " + web.url().take(60) + " — " + (if (web.js(HUMANJS) == "1") "تحقق/عدّاد ظاهر — " else "") + web.js(TXTJS).take(70))
             delay(1000)
         }
-        if (!redClicked) log("الزرار الأحمر ما ظهرش خلال 20ث — الصفحة " + web.url().take(90) + " — الأزرار: " + web.labelsDump().take(250))
+        if (!redClicked) log("الزرار الأحمر ما ظهرش خلال 20ث (على صفحة البوابة نفسها) — الصفحة " + web.url().take(90) + " — الأزرار: " + web.labelsDump().take(250))
         else { delay(2500); drain(web, log, cands); log("بعد الزرار الأحمر الصفحة: " + web.url().take(110)) }
 
         var deadline = System.currentTimeMillis() + 120_000L

@@ -1,5 +1,7 @@
 name: alt
 on:
+  push:
+    branches: [alt-copy]
   workflow_dispatch:
 jobs:
   a:

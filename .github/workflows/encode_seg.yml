@@ -65,16 +65,32 @@ jobs:
               && tar -xJf /tmp/ffm.tar.xz -C /opt/ffm --strip-components=1 && export PATH="/opt/ffm:$PATH" || true
           }
           setup_tools
-          mkdir -p work
-          # byte-range download: the slice reads only its own bytes straight off the source (ffmpeg issues
-          # an HTTP range request for -ss), instead of pulling the whole film on every slice runner
-          SRC=""
-          for u in $(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}"); do
+          mkdir -p work; SRC=work/src.bin
+          # تنزيل الملف كامل (بسرعة عالية) أفضل من قراءة range مباشرة من المصدر أثناء الترميز:
+          # ffmpeg على HTTP بيقرا قطع صغيرة وكل قطعة طلب، فالترميز بيتعلق على الشبكة (قياس: 251 ثانية لشريحة
+          # كانت المفروض تاخد ~104). التنزيل الكامل هنا بياخد ~10 ثواني وبيحرر الترميز من الشبكة.
+          curl_par() { # $1=url $2=out
+            local u="$1" o="$2" sz i n=8 pids=() got=0 chunk s e
+            sz="$(curl -sSIL --max-time 30 "$u" | awk 'BEGIN{IGNORECASE=1}/^content-length:/{v=$2}END{gsub(/\r/,"",v);print v}')"
+            case "$sz" in ''|*[!0-9]*) curl -sSL --retry 3 --max-time 3000 -C - -A "filmko-fetch/1.0" -o "$o" "$u"; return $? ;; esac
+            chunk=$(( (sz + n - 1) / n ))
+            for ((i=0;i<n;i++)); do
+              s=$((i*chunk)); e=$(( (i+1)*chunk - 1 )); [ "$e" -ge "$sz" ] && e=$((sz-1))
+              [ "$s" -le "$e" ] || continue
+              curl -sSL --retry 3 --max-time 3000 -r "$s-$e" -A "filmko-fetch/1.0" -o "$o.part$i" "$u" & pids+=($!)
+            done
+            for i in "${pids[@]}"; do wait "$i" || got=1; done
+            if [ "$got" = 0 ] && cat "$o".part* > "$o" 2>/dev/null && [ "$(stat -c %s "$o")" = "$sz" ]; then rm -f "$o".part*; return 0; fi
+            rm -f "$o" "$o".part*; return 1
+          }
+          got=0
+          while IFS= read -r u; do
             [ -n "$u" ] || continue
-            if ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$u" 2>/dev/null | head -n1 | grep -q '[0-9]'; then SRC="$u"; break; fi
-          done
-          [ -n "$SRC" ] || { echo "no reachable source"; exit 1; }
-          echo "range source: $(printf '%s' "$SRC" | cut -c1-100)"
+            rm -f "$SRC"
+            if curl_par "$u" "$SRC" && [ -s "$SRC" ]; then got=1; break; fi
+          done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
+          [ "$got" = 1 ] || { echo "download failed"; exit 1; }
+          echo "source: $(printf '%s' "$SRC" | cut -c1-100) bytes=$(stat -c %s "$SRC")"
           H="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$SRC" | head -n1 | tr -d '\r')"
           W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" | head -n1 | tr -d '\r')"
           sf() {

@@ -304,11 +304,42 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
     fun isAd(h: String): Boolean = adHosts.any { h.contains(it) }
 
+    /** لينكات vk.com/doc اللي في أيقونات النسخ جنب كل جودة، مع أقرب جودة والمجموعة — قراءة من الأتريبيوتس بس، مفيش أي لمس ولا فتح */
+    suspend fun vkLinks(): String = js("""(function(){try{var out=[];var els=document.querySelectorAll('a,button,div,span,i,img');
+for(var i=0;i<els.length;i++){var e=els[i];var at=e.attributes||{};var bag='';
+for(var j=0;j<at.length;j++){bag+=' '+at[j].name+'='+(at[j].value||'');}
+if(!/vk\.com\/doc|vk\.com\/video|vk\.cc/.test(bag))continue;
+var q='';var p=e;for(var k=0;k<6&&p;k++){p=p.parentElement;if(!p)break;var t=(p.innerText||'').replace(/\s+/g,' ');var m=t.match(/(1080|720|480|360)\s*p/i);if(m){q=m[1];break;}}
+var g='';var p2=e;for(var k2=0;k2<10&&p2;k2++){p2=p2.parentElement;if(!p2)break;var t2=(p2.innerText||'');if(t2.indexOf('فائق السرعة')>=0){g='فائق';break;}if(t2.indexOf('عالي السرعة')>=0){g='عالي';break;}if(t2.indexOf('خارج السرعة')>=0){g='خارج';break;}}
+var v='';try{v=e.getAttribute('href')||e.getAttribute('data-href')||e.getAttribute('data-clipboard-text')||e.getAttribute('data-copy')||'';}catch(_){}
+if(!v){var mm=bag.match(/https?:[^\s"']*vk\.com[^\s"']*/);if(mm)v=mm[0];}
+if(!v)continue;out.push(q+'|'+g+'|'+v.replace(/\s+/g,'').slice(0,300));if(out.length>=16)break;}
+return out.join('\n');}catch(e){return ''}})()""")
+
+    /** أعلى جودة الأول، وجوه «فائق السرعة» الأول — زي ما طلب */
+    private fun pickVk(raw: String): String {
+        if (raw.isBlank()) return ""
+        for (q in listOf("1080", "720", "480", "360")) {
+            for (g in listOf("فائق", "عالي", "خارج", "?")) {
+                for (line in raw.split("\n")) {
+                    val p = line.split("|")
+                    if (p.size < 3 || p[0] != q) continue
+                    if (g != "?" && p[1] != g) continue
+                    var v = p[2]
+                    if (v.startsWith("//")) v = "https:" + v
+                    if (!v.startsWith("http")) v = "https://" + v
+                    if (v.contains("vk.com/doc") || v.contains("vk.com/video")) return v
+                }
+            }
+        }
+        return ""
+    }
+
     /** ينزّل الملف نفسه بجلسة الصفحة والـreferer — لأن CDN بيرفض أي طلب من غيرهم (403) */
     fun downloadIt(u: String): String = try {
         val ref = try { url() } catch (_: Throwable) { "" }
         val ck = try { if (ref.isBlank()) "" else (android.webkit.CookieManager.getInstance().getCookie(ref) ?: "") } catch (_: Throwable) { "" }
-        val ua = try { wv.settings.userAgentString ?: "" } catch (_: Throwable) { "" }
+        val ua = try { wv?.settings?.userAgentString ?: "" } catch (_: Throwable) { "" }
         val name = try { URL(u).path.substringAfterLast("/").ifBlank { "video.mp4" } } catch (_: Throwable) { "video.mp4" }
         val req = android.app.DownloadManager.Request(android.net.Uri.parse(u))
         if (ck.isNotBlank()) req.addRequestHeader("Cookie", ck)
@@ -1547,6 +1578,15 @@ return out.join('\n');})()"""
             delay(5000)
         }
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
+        val vkRaw = web.vkLinks()
+        if (vkRaw.isNotBlank()) log("لينكات vk في أيقونات النسخ (قراءة من الأتريبيوتس، من غير لمس): ⏎ " + vkRaw.take(700))
+        val vkPick = pickVk(vkRaw)
+        if (vkPick.isNotBlank()) {
+            autoCopy(vkPick, log)
+            log("✓ لينك vk من أيقونة النسخ جنب أعلى جودة — اتنسخ زي ما هو (مفيش لمسة ومفيش فتح)")
+            return
+        }
+        log("مفيش لينك vk في أيقونات النسخ — هكمل على jetload")
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
         var greenDone = false
         run {

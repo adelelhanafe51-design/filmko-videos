@@ -22,7 +22,13 @@ jobs:
         run: |
           set -eu
           case "$APK_URL" in https://*) ;; *) echo "https links only"; exit 1 ;; esac
-          curl -fL --retry 3 --max-time 1200 -o filmko.apk "$APK_URL"
+          case "$APK_URL" in
+            https://github.com/${{ github.repository }}/releases/download/*)
+              tag=$(echo "$APK_URL" | sed -E 's#.*/releases/download/([^/]+)/.*#\1#')
+              gh release download "$tag" -R "${{ github.repository }}" -p filmko.apk -O filmko.apk --clobber ;;
+            *) curl -fL --retry 3 --max-time 1200 -o filmko.apk "$APK_URL" ;;
+          esac
+          sha256sum filmko.apk
           unzip -l filmko.apk | grep -q AndroidManifest.xml || { echo "not an apk"; exit 1; }
           pub() {
             local repo="$1" tag="app-latest"

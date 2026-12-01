@@ -53,6 +53,12 @@ export function fsClient(token, project) {
       if (!r.ok) throw new Error(`fs patch ${path}: ${r.status} ${await r.text()}`);
       return r.json();
     },
+    async deleteDoc(path) {
+      const r = await fetch(`${base}/${path}`, { method: 'DELETE', headers: H });
+      if (r.status === 404) return true;
+      if (!r.ok) throw new Error(`fs delete ${path}: ${r.status} ${await r.text()}`);
+      return true;
+    },
     async listDocs(collPath, pageSize = 100) {
       const r = await fetch(`${base}/${collPath}?pageSize=${pageSize}`, { headers: H });
       if (r.status === 404) return [];

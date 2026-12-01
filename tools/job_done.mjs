@@ -60,6 +60,13 @@ if (stage === 'done' && state === 'ok') {
   const allDone = states.every((s) => s && strField(s, 'stage') === 'done' && strField(s, 'state') === 'ok');
   if (allDone) {
     await fs.patchDoc(`pqueue/${jobId}`, { state: sv('done') }, ['state']).catch(() => {});
+    // تنظيف: صفوف التهيئة وسجلاتها بتتمسح بعد ما الوظيفة تخلص — مش بتتحفظ كتاريخ
+    try {
+      const pjs = await fs.listDocs('prepjobs', 200).catch(() => []);
+      const mine = pjs.filter((d) => strField(d, 'jobId') === jobId);
+      for (const d of mine) await fs.deleteDoc(`prepjobs/${docId(d)}`).catch(() => {});
+      if (mine.length) console.log(`cleaned ${mine.length} prepjob row(s) for job ${jobId}`);
+    } catch (e) { console.log('prepjob cleanup skipped: ' + String(e && e.message || e).slice(0, 120)); }
     await postChat('تم ✅');
     console.log(`job ${jobId} done`);
   } else {

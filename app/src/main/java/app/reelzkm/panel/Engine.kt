@@ -41,7 +41,7 @@ return out.join(' ## ');}catch(x){return ''}})()"""
 
 val AD_HOSTS = listOf("doubleclick", "googlesyndication", "googleadservices", "adservice", "popads", "popcash", "propeller", "adsterra", "exoclick", "clickadu", "adcash", "onclicka", "trafficjunky", "1xbet", "1xlite", "betwinner", "melbet", "mostbet", "pinup", "adnxs", "taboola", "outbrain", "juicyads", "hilltopads", "richads", "monetag", "admaven", "popunder", "bet365", "linebet")
 
-class Found(val kind: String, val url: String, val q: Int)
+class Found(val kind: String, val url: String, val q: Int, val server: String = "")
 
 /** Real Android WebView session: the site's own gate only passes inside a real WebView on the phone. */
 class Web(private val ctx: Context, private val log: (String) -> Unit) {
@@ -483,10 +483,11 @@ return out.join('\n');})()"""
     fun pick(all: List<Found>): List<Found> {
         val j = all.firstOrNull { it.kind == "jetload" }
         if (j != null) return listOf(j)
-        val vr = all.filter { it.kind == "vk" || it.kind == "reva" }
-        if (vr.isNotEmpty()) return vr
-        return all.filter { it.kind == "direct" }.take(2)
+        return all.take(3)
     }
+
+    private val srvOf = HashMap<String, String>()
+    private var curSrv = "السيرفر الأول"
 
     private suspend fun <T> step(log: (String) -> Unit, name: String, def: T, block: suspend () -> T): T = try {
         block()
@@ -516,6 +517,7 @@ return out.join('\n');})()"""
         if (!site.contains("://")) site = "https://$site"
         site = site.trimEnd('/')
         try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
+        srvOf.clear(); curSrv = "السيرفر الأول"
         log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
         val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
         log("الرئيسية: " + rootHtml.length + " حرف — " + web.url().take(70))
@@ -566,21 +568,30 @@ return out.join('\n');})()"""
         }
         // server entry pages (jetload / vk / reva) that show a countdown then a button: wait, click the real button, read the file link
         if (res.none { it.kind == "jetload" }) {
-            val entries = cands.entries.sortedByDescending { it.value }.map { it.key to it.value }.filter { (u, _) -> kind(u).isEmpty() && entryKind(u).isNotEmpty() }
-                .sortedBy { if (entryKind(it.first) == "jetload") 0 else 1 }
-            log("صفحات سيرفرات للفتح (بالترتيب): " + entries.size)
-            var tried = 0
-            for ((u, q) in entries) {
-                if (tried >= 6) break
-                if (u.contains("player.forafile.com") && entries.size > 1) { log("تخطيت مشغل forafile (مش صفحة تحميل): " + u.take(60)); continue }
-                tried++
-                val ek = entryKind(u)
-                val fresh = step(log, "صفحة وسيطة $ek", emptyList<String>()) { interstitial(web, log, u, ek) }
-                for (f in fresh) if (!cands.containsKey(f)) cands[f] = q
-                res = resolve(cands.map { it.key to it.value } + web.hitList().map { it to 0 }, log)
-                log("نتيجة " + ek + " " + (if (q > 0) q.toString() + "p" else "") + ": " + (if (res.isEmpty()) "ما طلعش ملف مباشر" else res.joinToString(",") { it.kind }))
-                if (res.isNotEmpty()) break
+            val order = LinkedHashSet<String>()
+            for (u in cands.keys) order.add(srvOf[u] ?: curSrv)
+            log("سيرفرات فيها روابط (بالترتيب): " + order.joinToString(" | "))
+            val out = ArrayList<Found>()
+            for (sv in order) {
+                if (out.size >= 3) break
+                val ents = cands.entries.filter { (srvOf[it.key] ?: curSrv) == sv && !it.key.contains("player.forafile.com") }
+                    .sortedByDescending { it.value }.map { it.key to it.value }
+                log("سيرفر $sv: " + ents.joinToString(" ") { (if (it.second > 0) it.second.toString() + "p" else "?") })
+                var got: Found? = null
+                for ((u, q) in ents) {
+                    val direct: String
+                    if (kind(u).isNotEmpty()) direct = u else if (entryKind(u).isNotEmpty()) {
+                        val before = web.hitList().toSet()
+                        val fresh = step(log, "صفحة وسيطة $sv ${q}p", emptyList<String>()) { interstitial(web, log, u, entryKind(u)) }
+                        val pool = fresh + web.hitList().filter { !before.contains(it) }
+                        direct = pool.firstOrNull { x -> try { kind(toDirect(x, log)).isNotEmpty() } catch (_: Throwable) { false } }?.let { toDirect(it, log) } ?: ""
+                    } else continue
+                    log("سيرفر $sv جودة " + (if (q > 0) q.toString() + "p" else "؟") + ": " + (if (direct.isBlank()) "ما طلعش ملف مباشر" else "✓ " + direct.take(90)))
+                    if (direct.isNotBlank()) { got = Found(kind(direct), direct, if (q > 0) q else qOf(direct), sv); break }
+                }
+                if (got != null) out.add(got)
             }
+            if (out.isNotEmpty()) res = out
         }
         return res
     }
@@ -681,9 +692,9 @@ return out.join('\n');})()"""
         return false
     }
 
-    private suspend fun pills(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
+    private suspend fun pills(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>, maxRounds: Int = 25) {
         val seen = LinkedHashMap<String, Int>()
-        for (round in 0 until 25) {
+        for (round in 0 until maxRounds) {
             val raw = web.js(PILLJS)
             if (raw.isNotBlank()) {
                 for (line in raw.split("\n")) {
@@ -699,11 +710,11 @@ return out.join('\n');})()"""
             delay(800)
         }
         log("روابط صفحة التحميل: " + seen.size)
-        for ((u, q) in seen) cands[u] = q
-        for (u in harvest(web.html())) if (!cands.containsKey(u)) cands[u] = 0
+        for ((u, q) in seen) { cands[u] = q; srvOf[u] = curSrv }
+        for (u in harvest(web.html())) if (!cands.containsKey(u)) { cands[u] = 0; srvOf[u] = curSrv }
     }
 
-    private val SERVERS = listOf("Filemoon", "Forafile", "Cima Now", "Upload", "VK", "OK", "Save Files")
+    private val SERVERS = listOf("Filemoon", "Forafile", "Cima Now", "Uqload", "Upload", "VK", "OK", "Save Files")
     private val RED = listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل")
 
     /** after the red button: the watch page (server row), then the download tab (quality pills) — same tab, no back */
@@ -722,18 +733,20 @@ return out.join('\n');})()"""
         }
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
         step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
-        if (cands.keys.any { kind(it).isEmpty() && entryKind(it).isNotEmpty() }) {
-            log("لقيت روابط سيرفرات من أزرار الجودة — هفتحها بالترتيب (1080 ثم 720 ثم 480 ثم 360) بدل لمس صف السيرفرات")
-            return
-        }
         val watchUrl = web.url()
+        val done = HashSet<String>()
         for (name in SERVERS) {
+            if (done.size >= 5) break
+            if (name == "Upload" && done.contains("Uqload")) continue
             pace(log, 2, "السيرفر $name")
             val before = web.hitList().toSet()
             val r = step(log, "سيرفر $name", "") { web.tapLabel(listOf(name)) }
             if (r.isBlank()) { log("سيرفر $name: مفيش زرار بالاسم ده"); continue }
+            done.add(name)
             log("سيرفر $name: لمس " + r.take(110))
             delay(3500)
+            curSrv = name
+            if (web.url() == watchUrl || web.url().substringBefore("#") == watchUrl.substringBefore("#")) step(log, "أزرار $name", Unit) { pills(web, log, cands, 6) }
             drain(web, log, cands)
             val kinds = LinkedHashSet<String>()
             for (x in web.hitList()) if (!before.contains(x) && kind(x).isNotEmpty()) { kinds.add(kind(x)); if (!cands.containsKey(x)) cands[x] = 0 }

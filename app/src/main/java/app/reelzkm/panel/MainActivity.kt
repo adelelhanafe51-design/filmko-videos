@@ -308,7 +308,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val tv = TextView(this).apply {
-            text = f.kind + (if (f.q > 0) " ${f.q}p" else "") + "\n" + f.url
+            text = (if (f.server.isNotBlank()) f.server + " — " else f.kind + " ") + (if (f.q > 0) "${f.q}p" else "") + "\n" + f.url
             textSize = 11f
             setTextIsSelectable(true)
             textDirection = View.TEXT_DIRECTION_LTR

@@ -197,8 +197,27 @@ return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+
     suspend fun clickLabel(labels: List<String>): String = js(labelJs(labels, true)).substringBefore(" @")
 
     /** real touch: find the element, then dispatch DOWN/UP MotionEvents at its centre through the WebView */
-    suspend fun tapLabel(labels: List<String>): String {
-        val r = js(labelJs(labels, false))
+    suspend fun tapLabel(labels: List<String>): String = tapResult(js(labelJs(labels, false)))
+
+    /** top tab «تحميل»: exact short text, small rect, highest on the page; real touch */
+    suspend fun tapTopTab(): String {
+        val tabJs = """(function(){try{window.scrollTo(0,0);var best=null,by=1e9;
+var els=document.querySelectorAll('a,button,div,span,li,p');
+for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();
+ if(t!=='تحميل'&&t!=='التحميل'&&t!=='تنزيل')continue;
+ var r=e.getBoundingClientRect();if(r.width<8||r.height<8||r.width>260||r.height>90)continue;
+ var ay=r.top+window.pageYOffset;if(ay<by-1||(Math.abs(ay-by)<=1&&best&&r.width*r.height<best.getBoundingClientRect().width*best.getBoundingClientRect().height)){by=ay;best=e;}}
+if(!best)return '';
+try{var cl=best.closest('a,button,[role=button],li');if(cl){var cr=cl.getBoundingClientRect();if(cr.width<300&&cr.height<100)best=cl;}}catch(e){}
+var r=best.getBoundingClientRect();var cov='free';
+try{var tp=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+ if(tp&&tp!==best&&!best.contains(tp)&&!tp.contains(best)){cov='covered by '+tp.tagName+'.'+((tp.className||'')+'').slice(0,30);try{tp.style.pointerEvents='none';}catch(e){}}}catch(e){}
+return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || absY '+Math.round(by)+' || '+cov+' @'+(r.left+r.width/2)+','+(r.top+r.height/2)+','+window.innerWidth;
+}catch(x){return ''}})()"""
+        return tapResult(js(tabJs))
+    }
+
+    private suspend fun tapResult(r: String): String {
         if (r.isBlank()) return ""
         val pos = r.substringAfter(" @", "")
         val p = pos.split(",")
@@ -692,12 +711,12 @@ return out.join('\n');})()"""
         log("الخطوة 4/6: صفحة المشاهدة " + web.url().take(90))
         checkAdblock(web, log, "صفحة المشاهدة")
         pace(log, 3, "كليك تبويب «تحميل» (بسرعة بيطلع مانع الإعلانات)")
-        val tab = step(log, "تبويب التحميل", "") { web.tapLabel(listOf("التحميل")) }
+        val tab = step(log, "تبويب التحميل", "") { web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
         log("الخطوة 4/6 تبويب «تحميل»: " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(130)))
         delay(2500)
         if (checkAdblock(web, log, "بعد تبويب التحميل")) {
             delay(2000)
-            val t2 = step(log, "تبويب التحميل", "") { web.tapLabel(listOf("التحميل")) }
+            val t2 = step(log, "تبويب التحميل", "") { web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
             log("إعادة كليك تبويب «تحميل»: " + t2.take(100))
             delay(2500)
         }

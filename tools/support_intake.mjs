@@ -405,10 +405,10 @@ if (KIND === 'prep') await fs.patchDoc(`prepjobs/${MSG_ID}`, { jobId: sv(jobId),
 // trigger the worker immediately, one fetch per item
 const GH = process.env.GH_TOKEN;
 for (const it of (process.env.NO_FETCH ? [] : items)) {
-  const r = await fetch('https://api.github.com/repos/maser0000000-cell/filmko-videos/actions/workflows/fetch.yml/dispatches', {
+  const r = await fetch('https://api.github.com/repos/adelelhanafe51-design/filmko-videos/actions/workflows/fetch.yml/dispatches', {
     method: 'POST',
     headers: { Authorization: `Bearer ${GH}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ref: 'main', inputs: { id: it.id, url: '', job_id: jobId, item_id: it.id, name: tname } }),
+    body: JSON.stringify({ ref: 'main', inputs: { id: it.id, url: '', job_id: jobId, item_id: it.id } }),
   });
   console.log(`dispatch fetch ${it.id}: ${r.status}`);
 }

@@ -1,11 +1,12 @@
 name: encode-seg
-run-name: encode-seg ${{ inputs.id }} ${{ inputs.idx }}
+run-name: encode-seg ${{ inputs.tag || 'slice' }} ${{ inputs.idx }}
 # One time slice of a film, encoded in parallel with the other slices (fetch.yml dispatches these and collects the
 # slices from the temporary release part-<id>, then deletes it). Link is resolved from the sealed queue, never an input.
 on:
   workflow_dispatch:
     inputs:
       id: { description: video id, required: true }
+      tag: { description: "opaque tag (hash of the id) - what shows in the run title", required: false }
       idx: { description: slice index, required: true }
       start: { description: slice start seconds, required: true }
       len: { description: slice length seconds (0 = to the end), required: true }

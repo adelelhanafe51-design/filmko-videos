@@ -1,5 +1,5 @@
 name: encode-part
-run-name: encode-part ${{ inputs.id }}
+run-name: encode-part ${{ inputs.tag || 'slice' }}
 # Second runner for fetch: encodes the 1080 quality in parallel with the small qualities (fetch.yml dispatches this
 # and collects the result from the temporary release part-<id>). The link is never passed as an input for queue jobs:
 # it is resolved from the sealed queue here, like in fetch.yml.
@@ -9,6 +9,9 @@ on:
       id:
         description: video id
         required: true
+      tag:
+        description: "opaque tag (hash of the id) - what shows in the run title"
+        required: false
       url:
         description: direct video link (empty when job_id is given)
         required: false

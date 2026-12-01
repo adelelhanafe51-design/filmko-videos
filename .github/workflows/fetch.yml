@@ -16,9 +16,6 @@ on:
       id:
         description: video id
         required: true
-      name:
-        description: title
-        required: false
       sources:
         description: extra mirror URLs for the same file, one per line (optional)
         required: false
@@ -69,6 +66,8 @@ jobs:
           isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
           printf '%s' "$VID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
           ID="$VID"
+          # بصمة مبهمة للمعرّف: هي اللي بتظهر في عنوان تشغيلات الشرائح، مش المعرّف ولا الاسم
+          TAG="$(printf '%s' "$VID" | sha256sum | cut -c1-10)"
           . tools/pjstatus.sh
           if [ -z "$URL" ] && [ -n "$JOB_ID" ]; then
             QL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { pjstatus fetch failed link_dead "مش قادر أقرا اللينك من المهام"; exit 1; }
@@ -188,7 +187,7 @@ jobs:
             FIT1080=0; if { [ "$SRC_DUR" -gt 0 ] && [ $(( (VB + 128000) * SRC_DUR / 8 )) -gt 1900000000 ]; } || [ "${PAR_TEST:-}" = 1 ]; then FIT1080=1; echo "1080 remux would exceed ~1.9GB: encoding 1080 once at a fitted bitrate (no wasted remux)"; fi
             if [ "$FIT1080" = 1 ] && [ "$USE_SEG" != 1 ]; then
               # ثاني runner بيعمل 1080 بالتوازي مع الجودات الصغيرة (الرابط ما بيتبعتش كمدخل لو جاي من الطابور المختوم)
-              pargs=(-f id="$VID" -f referer="${REFERER:-}")
+              pargs=(-f id="$VID" -f tag="$TAG" -f referer="${REFERER:-}")
               if [ -n "${IN_URL:-}" ]; then pargs+=(-f url="$IN_URL"); else pargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
               [ -n "${SOURCES:-}" ] && pargs+=(-f sources="$SOURCES")
               if gh workflow run encode_part.yml -R "$GITHUB_REPOSITORY" "${pargs[@]}"; then PAR1080=1; echo "parallel 1080 encode dispatched (second runner)"; else echo "parallel dispatch failed, 1080 will be encoded here"; fi
@@ -217,7 +216,7 @@ jobs:
               disp=0
               for ((si=0; si<NSEG; si++)); do
                 sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
-                sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
+                sargs=(-f id="$VID" -f tag="$TAG" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
                 if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
                 [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
                 gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}" && disp=$((disp+1)) || echo "slice $si dispatch failed"
@@ -228,7 +227,7 @@ jobs:
                 while [ $(( $(date +%s) - w0 )) -lt 3000 ]; do
                   nd="$(gh release view "$TAGP" --json assets -q '[.assets[].name|select(test("^done-[0-9]+\\.txt$"))]|length' 2>/dev/null || echo 0)"
                   [ "${nd:-0}" -ge "$NSEG" ] && { segok=1; break; }
-                  if gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 40 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-seg '"$VID"' "))|.conclusion' 2>/dev/null | grep -qx failure; then echo "a slice run failed"; break; fi
+                  if gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 40 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-seg '"$TAG"' "))|.conclusion' 2>/dev/null | grep -qx failure; then echo "a slice run failed"; break; fi
                   sleep 15
                 done
               fi
@@ -300,7 +299,7 @@ jobs:
                 if gh release download "part-$VID" -p "$VID-1080.mp4" -D work --clobber && fast_ok "work/$VID-1080.mp4"; then got1080=1; fi
                 break
               fi
-              if gh run list -R "$GITHUB_REPOSITORY" -w encode_part.yml -L 20 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-part '"$VID"'$"))|.conclusion' 2>/dev/null | grep -qx failure; then echo "parallel part run failed"; break; fi
+              if gh run list -R "$GITHUB_REPOSITORY" -w encode_part.yml -L 20 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-part '"$TAG"'$"))|.conclusion' 2>/dev/null | grep -qx failure; then echo "parallel part run failed"; break; fi
               sleep 20
             done
             if [ "$got1080" != 1 ]; then

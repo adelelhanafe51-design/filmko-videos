@@ -112,10 +112,6 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
                 val u = try { req?.url?.toString() ?: "" } catch (_: Throwable) { "" }
                 val host = try { req?.url?.host?.lowercase() ?: "" } catch (_: Throwable) { "" }
-                if (host.isNotEmpty() && isAd(host)) {
-                    if (blockedSeen.add(host) && blockedSeen.size <= 8) log("حجبت طلب إعلان: $host")
-                    return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
-                }
                 if (u.isNotBlank()) {
                     val x = u.lowercase()
                     if (x.contains(".mp4") || x.contains("jetload") || x.contains("vkuser") || x.contains("cimanowtv.com/uploads") || x.contains("/api/videos/stream")) hit(u)
@@ -576,10 +572,10 @@ return out.join('\n');})()"""
     }
 
     /** same tab: open the server page, watch its countdown, click the one real button (not an ad), collect file links */
-    private suspend fun interstitial(web: Web, log: (String) -> Unit, u: String, ek: String): List<String> {
+    private suspend fun interstitial(web: Web, log: (String) -> Unit, u: String, ek: String, doLoad: Boolean = true): List<String> {
         log("صفحة وسيطة ($ek): بفتح " + u.take(90) + " في نفس التاب")
         val before = web.hitList().toSet()
-        val h0 = web.load(u, 2000, 30000)
+        val h0 = if (doLoad) web.load(u, 2000, 30000) else web.html()
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
         val labels = listOf("Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
         var clicked = false
@@ -638,9 +634,26 @@ return out.join('\n');})()"""
         }
     }
 
-    private suspend fun cleanAds(web: Web, log: (String) -> Unit) {
-        val r = step(log, "تنضيف الإعلانات", "") { web.dismissOverlays() }
-        if (r.isNotBlank()) for (d in r.split(" ## ")) log("شلت إعلان overlay: " + d.take(90))
+    /** overlays are only neutralised right before a click (inside tapLabel), not scanned/removed globally: removal and request blocking trip the site's ad-block detector */
+    private suspend fun cleanAds(web: Web, log: (String) -> Unit) {}
+
+    private suspend fun pace(log: (String) -> Unit, sec: Int, before: String) {
+        log("انتظار " + sec + "ث قبل: " + before)
+        delay(sec * 1000L)
+    }
+
+    /** anti-adblock message: log it and reload the same page (nothing is blocked at request level now) */
+    private suspend fun checkAdblock(web: Web, log: (String) -> Unit, where: String): Boolean {
+        val t = web.js("(function(){try{return (document.body.innerText||'').slice(0,4000)}catch(e){return ''}})()")
+        if (t.contains("مانع الإعلانات") || t.contains("احذف مانع") || t.contains("مانع الاعلانات")) {
+            log("⚠ رسالة مانع الإعلانات على $where — بعيد تحميل الصفحة (مفيش حجب طلبات)")
+            val n = web.armNav()
+            web.js("(function(){try{location.reload();return 'ok'}catch(e){return ''}})()")
+            kotlinx.coroutines.withTimeoutOrNull(20000) { n.await() }
+            delay(2500)
+            return true
+        }
+        return false
     }
 
     private suspend fun pills(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
@@ -670,24 +683,40 @@ return out.join('\n');})()"""
 
     /** after the red button: the watch page (server row), then the download tab (quality pills) — same tab, no back */
     private suspend fun afterRed(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
-        log("بعد الزرار الأحمر: " + web.url().take(90) + " — أزرار: " + web.labelsDump().take(160))
+        log("الخطوة 4/6: صفحة المشاهدة " + web.url().take(90))
+        checkAdblock(web, log, "صفحة المشاهدة")
+        pace(log, 3, "كليك تبويب «تحميل» (بسرعة بيطلع مانع الإعلانات)")
+        val tab = step(log, "تبويب التحميل", "") { web.tapLabel(listOf("التحميل")) }
+        log("الخطوة 4/6 تبويب «تحميل»: " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(130)))
+        delay(2500)
+        if (checkAdblock(web, log, "بعد تبويب التحميل")) {
+            delay(2000)
+            val t2 = step(log, "تبويب التحميل", "") { web.tapLabel(listOf("التحميل")) }
+            log("إعادة كليك تبويب «تحميل»: " + t2.take(100))
+            delay(2500)
+        }
+        log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
+        val watchUrl = web.url()
         for (name in SERVERS) {
-            cleanAds(web, log)
+            pace(log, 2, "السيرفر $name")
             val before = web.hitList().toSet()
             val r = step(log, "سيرفر $name", "") { web.tapLabel(listOf(name)) }
             if (r.isBlank()) { log("سيرفر $name: مفيش زرار بالاسم ده"); continue }
             log("سيرفر $name: لمس " + r.take(110))
-            delay(4000)
+            delay(3500)
             drain(web, log, cands)
             val kinds = LinkedHashSet<String>()
             for (x in web.hitList()) if (!before.contains(x) && kind(x).isNotEmpty()) { kinds.add(kind(x)); if (!cands.containsKey(x)) cands[x] = 0 }
             for (x in harvest(web.html())) if (kind(x).isNotEmpty()) { kinds.add(kind(x)); if (!cands.containsKey(x)) cands[x] = 0 }
             log("سيرفر $name طلع: " + (if (kinds.isEmpty()) "لا ملف مباشر" else kinds.joinToString(",")) + " — الصفحة " + web.url().take(60))
+            if (web.url() != watchUrl && web.url().substringBefore("#") != watchUrl.substringBefore("#")) {
+                log("الخطوة 6/6: السيرفر $name فتح صفحة تانية في نفس التاب — بمشي عدّاد الصفحة والزرار")
+                val found = step(log, "صفحة السيرفر", emptyList<String>()) { interstitial(web, log, web.url(), entryKind(web.url()).ifBlank { name }, false) }
+                for (f in found) if (!cands.containsKey(f)) cands[f] = 0
+                log("وقفت عند أول سيرفر فتح صفحة (من غير رجوع)")
+                break
+            }
         }
-        val tab = step(log, "تبويب التحميل", "") { web.tapLabel(listOf("التحميل")) }
-        log("تبويب التحميل: " + (if (tab.isBlank()) "مش لاقيه" else tab.take(110)))
-        delay(2500)
-        cleanAds(web, log)
         step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
     }
 
@@ -699,6 +728,8 @@ return out.join('\n');})()"""
         val filmUrl = web.url()
         val l1 = listOf("شاهد وحمل", "شاهد و حمل")
         log("الشاشة: " + web.js("(function(){return window.innerWidth+'x'+window.innerHeight+' CSS px, dpr '+window.devicePixelRatio})()") + " — WebView " + (web.wv?.width ?: 0) + "x" + (web.wv?.height ?: 0) + " px")
+        pace(log, 2, "الخطوة 1/6 كليك «شاهد وحمل الان» على صفحة الفيلم")
+        log("الخطوة 1/6: كليك «شاهد وحمل الان»")
         var c1 = web.tapLabel(l1)
         if (c1.isNotBlank()) log("كليك 1 (لمس حقيقي) على: " + c1.take(170))
         else log("كليك 1: مفيش عنصر «شاهد وحمل» في صفحة " + web.url().take(80) + " — أزرار الصفحة: " + web.labelsDump().take(200))
@@ -718,6 +749,9 @@ return out.join('\n');})()"""
             return
         }
         // نفضل على صفحة البوابة: العدّاد والزرار الأحمر «مشاهدة وتحميل» هناك. ممنوع رجوع.
+        log("الخطوة 2/6: وصلت صفحة البوابة")
+        checkAdblock(web, log, "صفحة البوابة")
+        pace(log, 2, "الخطوة 3/6 كليك الزرار الأحمر «مشاهدة وتحميل»")
         val s1 = System.currentTimeMillis()
         var redClicked = false
         while (System.currentTimeMillis() - s1 < 20_000L) {

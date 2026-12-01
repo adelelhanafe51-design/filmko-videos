@@ -209,6 +209,7 @@ for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.textContent||'
  var ay=r.top+window.pageYOffset;if(ay<by-1||(Math.abs(ay-by)<=1&&best&&r.width*r.height<best.getBoundingClientRect().width*best.getBoundingClientRect().height)){by=ay;best=e;}}
 if(!best)return '';
 try{var cl=best.closest('a,button,[role=button],li');if(cl){var cr=cl.getBoundingClientRect();if(cr.width<300&&cr.height<100)best=cl;}}catch(e){}
+try{best.scrollIntoView({block:'center'});}catch(e){}
 var r=best.getBoundingClientRect();var cov='free';
 try{var tp=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
  if(tp&&tp!==best&&!best.contains(tp)&&!tp.contains(best)){cov='covered by '+tp.tagName+'.'+((tp.className||'')+'').slice(0,30);try{tp.style.pointerEvents='none';}catch(e){}}}catch(e){}
@@ -254,6 +255,7 @@ return best.tagName+':'+nt(best).slice(0,20)+' || rect '+Math.round(r.left)+','+
         var tapped = false
         if (cx != null && cy != null && iw != null && iw > 0 && w != null && w.width > 0) {
             val sc = w.width.toDouble() / iw
+            if (cy * sc < 0 || cy * sc >= w.height || cx * sc < 0 || cx * sc >= w.width) return r.substringBefore(" @") + " || خارج الشاشة y=" + Math.round(cy * sc) + " view " + w.width + "x" + w.height + " — ما لمستش"
             tapped = tapAt(w, (cx * sc).toFloat(), (cy * sc).toFloat())
             return r.substringBefore(" @") + " || tap@" + Math.round(cx * sc) + "," + Math.round(cy * sc) + " view-px " + w.width + "x" + w.height + (if (tapped) "" else " (tap failed)")
         }
@@ -772,15 +774,19 @@ return out.join('\n');})()"""
         log("الخطوة 4/6: صفحة المشاهدة " + web.url().take(90))
         checkAdblock(web, log, "صفحة المشاهدة")
         pace(log, 3, "كليك تبويب «تحميل» (بسرعة بيطلع مانع الإعلانات)")
-        val tab = step(log, "تبويب التحميل", "") { web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
-        log("الخطوة 4/6 تبويب «تحميل»: " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(130)))
-        delay(2500)
-        if (checkAdblock(web, log, "بعد تبويب التحميل")) {
-            delay(2000)
-            val t2 = step(log, "تبويب التحميل", "") { web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
-            log("إعادة كليك تبويب «تحميل»: " + t2.take(100))
+        var opened = false
+        for (attempt in 1..3) {
+            val tab = step(log, "تبويب التحميل", "") { if (attempt == 3) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
+            log("الخطوة 4/6 تبويب «تحميل» محاولة $attempt: " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(150)))
             delay(2500)
+            if (checkAdblock(web, log, "بعد تبويب التحميل")) { delay(2000); continue }
+            val pd = web.pillDump()
+            opened = pd.isNotBlank()
+            log("تأكيد فتح قسم التحميل: " + (if (opened) "اتفتح (" + pd.split("\n").size + " زرار جودة)" else "لسه مفتحش"))
+            if (opened) break
+            delay(2000)
         }
+        if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
         step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
         step(log, "لمس الجودات", Unit) { pillPhase(web, log) }

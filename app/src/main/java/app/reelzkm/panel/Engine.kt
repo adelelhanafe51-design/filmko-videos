@@ -1004,6 +1004,14 @@ return out.join('\n');})()"""
         val before = web.hitList().toSet()
         val h0 = if (doLoad) web.load(u, 2000, 30000) else web.html()
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
+        log("مراقب الكليك: " + web.installClickWatch())
+        log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))
+        val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
+        var clicked = false
+        var retries = 0
+        var dlTried = false
+        val t0 = System.currentTimeMillis()
+        val found = LinkedHashSet<String>()
         run {
             val d = bestFromPage(web, log, ek)
             if (d.isNotBlank()) { found.add(d); log("✓ لينك من مصدر الصفحة من غير كليك (" + ek + "): " + d.take(100)) }
@@ -1021,14 +1029,6 @@ return out.join('\n');})()"""
             val d1 = bestFromPage(web, log, "jetload بعد اللمستين")
             if (d1.isNotBlank()) { found.add(d1); log("✓ لينك jetload بعد اللمستين: " + d1.take(100)); return found.toList() }
         }
-        log("مراقب الكليك: " + web.installClickWatch())
-        log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))
-        val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
-        var clicked = false
-        var retries = 0
-        var dlTried = false
-        val t0 = System.currentTimeMillis()
-        val found = LinkedHashSet<String>()
         while (System.currentTimeMillis() - t0 < 40_000L) {
             cleanAds(web, log)
             val sec = (System.currentTimeMillis() - t0) / 1000

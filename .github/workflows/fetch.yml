@@ -223,8 +223,9 @@ jobs:
               if gh workflow run encode_part.yml -R "$GITHUB_REPOSITORY" "${pargs[@]}"; then PAR1080=1; echo "parallel 1080 encode dispatched (second runner)"; else echo "parallel dispatch failed, 1080 will be encoded here"; fi
             fi
             if [ "$FIT1080" = 0 ] && [ "$VC" = "h264" ] && [ "$VP" = "yuv420p" ] && [ "$W" -le 1920 ] && [ "$VL" -le 42 ] && [ "$VB" -le 9000000 ] && { [ "$VPR" = "High" ] || [ "$VPR" = "Main" ] || [ "$VPR" = "Baseline" ] || [ "$VPR" = "Constrained Baseline" ]; }; then
-              echo "fast path: 1080 remux (copy video, $VPR L$VL, ${VB}bps)"
-              if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4"; then :; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
+              echo "fast path: 1080 remux (copy video, $VPR L$VL, ${VB}bps) - runs in the background, overlapped with the slices"
+              ( ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" && fast_ok "work/$VID-1080.mp4" ) >/tmp/remux.log 2>&1 &
+              REM_PID=$!
             else echo "1080 re-encode needed (codec=$VC pix=$VP profile=$VPR level=$VL bitrate=$VB)"; fi
           ;; esac
           # ---- segment-parallel: the film is cut into time slices, each encoded on its own runner (encode_seg.yml) ----
@@ -293,6 +294,10 @@ jobs:
               gh release delete "$TAGP" --cleanup-tag -y >/dev/null 2>&1 || true
               if [ "$segok" != 1 ]; then echo "segment path failed, falling back to the single-runner path"; for q in $SEGQ; do rm -f "work/$VID-$q.mp4"; done; else echo "segment path ok: $SEGQ"; SEGDONE=1; fi
             fi
+          fi
+          if [ -n "${REM_PID:-}" ]; then
+            if wait "$REM_PID"; then echo "T_REMUX_DONE $(date -u +%H:%M:%S)"; else echo "1080 remux failed or duration mismatch, falling back to encode"; rm -f "work/$VID-1080.mp4"; fi
+            REM_PID=""
           fi
           SMALL=""; for q in $QS; do case "$q" in 144|240|360|480|720) SMALL="$SMALL $q" ;; esac; done
           NS=$(echo $SMALL | wc -w)

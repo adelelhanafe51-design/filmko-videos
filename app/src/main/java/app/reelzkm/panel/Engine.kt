@@ -1236,6 +1236,18 @@ return out.join('\n');})()"""
         return best.first
     }
 
+    /** كل زرار جودة في الصفحة الخضرا: الأتريبيوتس بتاعته (href/value/data-*) ونصه — من غير أي لمس */
+    suspend fun greenButtons(): String = js("""(function(){try{var o=[];
+var els=document.querySelectorAll('a,button,input,div,span,li');
+for(var i=0;i<els.length&&o.length<12;i++){var e=els[i];
+var t=((e.innerText||e.textContent||'')+'').replace(/\\s+/g,' ').trim();
+var at=e.attributes||{};var bag='';
+for(var j=0;j<at.length;j++){var n=at[j].name,v=at[j].value||'';if(n==='class'||n==='style')continue;if(v.length>200)v=v.slice(0,200);bag+=n+'='+v+' ; ';}
+var s=(t+' '+bag).toLowerCase();
+if(!/1080|720|480|360|mp4|m3u8|تحميل|download/.test(s))continue;
+o.push(e.tagName+' | "'+t.slice(0,40)+'" | '+bag.slice(0,220));}
+return o.join('\n');}catch(e){return ''}})()""")
+
     /** حساسات الجهاز الحقيقية: بنقول بس إيه اللي الصفحة شايفاه (مفيش أي قراءة مزيفة) */
     suspend fun sensorReport(): String = js("(function(){try{var o=[];
 o.push('لمس='+(('ontouchstart' in window)?'نعم':'لأ')+' maxTouchPoints='+(navigator.maxTouchPoints||0));
@@ -1532,6 +1544,7 @@ return o.join(' | ');}catch(e){return ''}})()""")
             log("الصفحة الخضرا: مش هلمس أي زرار فيها — هقرا اللينك المكتوب في الصفحة وأاخد أعلى جودة")
             web.greenBoost(log)
             log("حساسات الجهاز الحقيقية على الصفحة الخضرا: " + web.sensorReport().take(300))
+            log("أزرار الصفحة الخضرا وأتريبيوتسها: ⏎ " + web.greenButtons().take(900))
             val d = bestFromPage(web, log, "الصفحة الخضرا")
             if (d.isNotBlank() && valid(d, log)) {
                 pillFound.add(Found(kind(d), d, qOf(d), "الصفحة الخضرا"))

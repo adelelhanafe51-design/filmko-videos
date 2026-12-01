@@ -26,6 +26,7 @@ async function alive(u) {
 const jobs = await fs.listDocs('prepjobs', 100).catch(() => []);
 for (const j of jobs) {
   if (strField(j, 'state') !== 'found') continue;
+  const t0 = Date.now();
   const jid = docId(j);
   const name = strField(j, 'name');
   const title = strField(j, 'title') || name;
@@ -49,12 +50,37 @@ for (const j of jobs) {
   else { for (const l of links.slice(0, 40)) if (await alive(l.u)) checked.push(l); }
   if (!checked.length) { await note('failed', { note: sv('كل اللينكات اللي لقاها مش شغالة') }); console.log(jid, 'no live links'); continue; }
   checked.sort((a, b) => b.q - a.q);
-  const pick = ctype === 'tv' ? checked : [checked[0]];
 
   // dedupe (movies must not duplicate an existing title)
   const all = await fs.listDocs('titles', 300).catch(() => []);
   const dup = all.find((d) => intField(d, 'tmdbId') === tmdbId && strField(d, 'type') === (ctype === 'tv' ? 'series' : 'movie'));
   if (dup && ctype !== 'tv') { await note('failed', { note: sv('موجود في المكتبة أصلًا') }); console.log(jid, 'duplicate movie'); continue; }
+
+  let pick;
+  if (ctype === 'tv') {
+    // لينك واحد لكل حلقة: أعلى جودة، والترتيب مسلسل <- موسم <- حلقة
+    const byEp = new Map();
+    for (const l of checked) {
+      const k = l.s + ':' + l.e;
+      const cur = byEp.get(k);
+      if (!cur || l.q > cur.q) byEp.set(k, l);
+    }
+    // فحص "منشور قبل كده؟": الحلقات المنشورة فعلًا في المكتبة بتتخطّى
+    const have = new Set();
+    for (const d of all) {
+      if (intField(d, 'tmdbId') !== tmdbId) continue;
+      for (const v of (d.fields?.links?.arrayValue?.values || [])) {
+        const f = v.mapValue.fields;
+        have.add(intField({ fields: f }, 's') + ':' + intField({ fields: f }, 'e'));
+      }
+    }
+    pick = [...byEp.values()].filter((l) => !have.has(l.s + ':' + l.e)).sort((a, b) => (a.s - b.s) || (a.e - b.e));
+    const skipped = byEp.size - pick.length;
+    if (skipped > 0) console.log(jid, 'already published, skipped:', skipped);
+    if (!pick.length) { await note('queued', { note: sv('كل الحلقات اللي اتلقت منشورة فعلًا — مفيش جديد') }); console.log(jid, 'nothing new to publish'); continue; }
+  } else {
+    pick = [checked[0]];
+  }
 
   const card = { cid: newId('c'), tmdbId, type: ctype, title, year: strField(j, 'year'), poster: strField(j, 'poster'), alts: [], links: pick };
   const mid = newId('m');

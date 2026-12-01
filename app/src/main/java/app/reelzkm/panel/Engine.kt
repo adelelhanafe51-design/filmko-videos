@@ -303,6 +303,23 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
 
     fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
     fun isAd(h: String): Boolean = adHosts.any { h.contains(it) }
+
+    /** ينزّل الملف نفسه بجلسة الصفحة والـreferer — لأن CDN بيرفض أي طلب من غيرهم (403) */
+    fun downloadIt(u: String): String = try {
+        val ref = try { url() } catch (_: Throwable) { "" }
+        val ck = try { if (ref.isBlank()) "" else (android.webkit.CookieManager.getInstance().getCookie(ref) ?: "") } catch (_: Throwable) { "" }
+        val ua = try { wv.settings.userAgentString ?: "" } catch (_: Throwable) { "" }
+        val name = try { URL(u).path.substringAfterLast("/").ifBlank { "video.mp4" } } catch (_: Throwable) { "video.mp4" }
+        val req = android.app.DownloadManager.Request(android.net.Uri.parse(u))
+        if (ck.isNotBlank()) req.addRequestHeader("Cookie", ck)
+        if (ref.isNotBlank()) req.addRequestHeader("Referer", ref)
+        if (ua.isNotBlank()) req.addRequestHeader("User-Agent", ua)
+        req.setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        try { req.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, name) } catch (_: Throwable) {}
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+        val id = dm.enqueue(req)
+        "بدأ التنزيل (رقم $id): " + name.take(60) + " — الملف بيتنزل في مجلد Downloads"
+    } catch (t: Throwable) { "مش قادر أبدأ التنزيل: " + (t.message ?: "").take(80) }
     fun isOk(h: String): Boolean = okHosts.any { h.contains(it) }
 
     /** remove/close full-viewport fixed overlays (ads). Never touches the countdown, red button, pills or the human check. */
@@ -1609,6 +1626,7 @@ return out.join('\n');})()"""
             kotlinx.coroutines.delay(1800)
             val chk = try { webRef?.js("(function(){try{return window.__chk||''}catch(e){return ''}})()") ?: "" } catch (_: Throwable) { "" }
             val good = chk.contains("200") || chk.contains("206")
+            if (good || vid) log("⬇ " + (webRef?.downloadIt(u) ?: ""))
             log("السيرفر رد " + code + " على طلب من برّه الجلسة. فحص من جوه الصفحة (بالجلسة والكوكيز): " + (if (chk.isBlank()) "ما اتقراش" else chk) + " ⇒ " + (if (good) "اللينك شغال، والرفض كان لطلبنا إحنا من غير جلسة" else "اللينك نفسه محتاج جلسة الموقع — لو فتحته برّه مش هينزل"))
         }
         if (!bad) autoCopy(u, log)

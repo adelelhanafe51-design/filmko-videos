@@ -1,5 +1,5 @@
 name: encode-seg
-run-name: encode-seg ${{ inputs.tag || 'slice' }} ${{ inputs.idx }}
+run-name: encode-seg ${{ inputs.tag || inputs.id }} ${{ inputs.idx }}
 # One time slice of a film, encoded in parallel with the other slices (fetch.yml dispatches these and collects the
 # slices from the temporary release part-<id>, then deletes it). Link is resolved from the sealed queue, never an input.
 on:

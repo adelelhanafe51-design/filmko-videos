@@ -71,7 +71,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         s.databaseEnabled = true
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        s.setSupportMultipleWindows(true)
+        s.setSupportMultipleWindows(false)
         s.javaScriptCanOpenWindowsAutomatically = true
         try {
             val cm = CookieManager.getInstance()
@@ -83,28 +83,6 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             if (u.isNotBlank()) { log("رابط تحميل مباشر: " + u.take(110)); hit(u) }
         }
         w.webChromeClient = object : WebChromeClient() {
-            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
-                // popup goes to a hidden throwaway WebView that never loads anything and is destroyed right away
-                return try {
-                    val tmp = WebView(ctx)
-                    tmp.settings.javaScriptEnabled = false
-                    tmp.webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
-                            val h = try { req?.url?.host ?: "" } catch (_: Throwable) { "" }
-                            log("نافذة منبثقة اتحجبت بهدوء (من غير تحميل): " + h)
-                            return true
-                        }
-                        override fun shouldInterceptRequest(v: WebView?, req: WebResourceRequest?): WebResourceResponse? =
-                            WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
-                    }
-                    val t = resultMsg?.obj as? WebView.WebViewTransport
-                    t?.webView = tmp
-                    resultMsg?.sendToTarget()
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ try { tmp.stopLoading(); tmp.destroy() } catch (_: Throwable) {} }, 1500)
-                    true
-                } catch (_: Throwable) { false }
-            }
-
             override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
                 val t = (m?.message() ?: "").take(120)
                 if (t.isNotBlank() && consoleSeen < 2) { consoleSeen++; log("console: $t") }
@@ -376,7 +354,7 @@ if(window.__flkOpen)return 'ok';
 window.__flkOpen=1;window.__flkOpened=[];
 var o=window.open;
 window.open=function(u,n,f){try{if(u)window.__flkOpened.push(String(u));}catch(e){}
-try{return o.apply(window,arguments);}catch(e){return null;}};
+return null;};
 return 'ok';}catch(e){return 'err'}})()"""
 
     private val GATEJS = """(function(){try{
@@ -566,7 +544,7 @@ return out.join('\n');})()"""
     private var watchU = ""
 
     private suspend fun <T> step(log: (String) -> Unit, name: String, def: T, block: suspend () -> T): T = try {
-        block()
+        if (wall) def else block()
     } catch (e: CancellationException) { throw e } catch (t: Throwable) {
         log("✗ خطوة فشلت ($name): " + (t.message ?: t.javaClass.simpleName).take(80) + " — كملت")
         def
@@ -593,7 +571,7 @@ return out.join('\n');})()"""
         if (!site.contains("://")) site = "https://$site"
         site = site.trimEnd('/')
         try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
-        srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; curSrv = "السيرفر الأول"
+        srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; wall = false; curSrv = "السيرفر الأول"
         log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
         val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
         log("الرئيسية: " + rootHtml.length + " حرف — " + web.url().take(70))
@@ -651,7 +629,7 @@ return out.join('\n');})()"""
             log("سيرفرات فيها روابط (بالترتيب): " + order.joinToString(" | "))
             val out = ArrayList<Found>(pillFound.take(2))
             for (sv in order) {
-                if (out.size >= 2) break
+                if (out.size >= 2 || wall) break
                 val ents = cands.entries.filter { (srvOf[it.key] ?: curSrv) == sv && !it.key.contains("player.forafile.com") }
                     .sortedWith(compareBy({ if (it.key.lowercase().contains("jetload")) 0 else 1 }, { ordOf[it.key] ?: 9999 })).map { it.key to it.value }
                 log("سيرفر $sv: " + ents.joinToString(" ") { (if (it.second > 0) it.second.toString() + "p" else "?") })
@@ -720,6 +698,8 @@ return out.join('\n');})()"""
         while (System.currentTimeMillis() - t0 < 40_000L) {
             cleanAds(web, log)
             val sec = (System.currentTimeMillis() - t0) / 1000
+            val wt = web.js(TXTJS)
+            if (wt.contains("النوافذ المنبثقة مقفولة")) { wall = true; log("⛔ ظهر جدار «النوافذ المنبثقة مقفولة» في صفحة $ek — وقفت العملية."); break }
             if (sec >= 2 && isHome(web.url())) { log("وصلت الرئيسية — بوقف الصفحة دي"); break }
             val txt = web.js(TXTJS)
             val h = web.html()
@@ -776,6 +756,7 @@ return out.join('\n');})()"""
     }
 
     /** overlays are only neutralised right before a click (inside tapLabel), not scanned/removed globally: removal and request blocking trip the site's ad-block detector */
+    @Volatile private var wall = false
     private var adCloses = 0
     private suspend fun cleanAds(web: Web, log: (String) -> Unit) {
         if (adCloses >= 6) return
@@ -792,7 +773,8 @@ return out.join('\n');})()"""
     private suspend fun checkAdblock(web: Web, log: (String) -> Unit, where: String): Boolean {
         val t = web.js("(function(){try{return (document.body.innerText||'').slice(0,4000)}catch(e){return ''}})()")
         if (t.contains("النوافذ المنبثقة مقفولة") || t.contains("النوافذ المنبثقة")) {
-            log("⚠ ظهر جدار «النوافذ المنبثقة مقفولة» على $where — سجلته (الصفحة الحالية " + web.url().take(70) + ")")
+            wall = true
+            log("⛔ ظهر جدار «النوافذ المنبثقة مقفولة» على $where (الصفحة " + web.url().take(70) + ") — وقفت العملية. الموقع بيطلب نافذة إعلان منبثقة والتطبيق مش بيفتحها.")
             return false
         }
         if (t.contains("مانع الإعلانات") || t.contains("احذف مانع") || t.contains("مانع الاعلانات")) {
@@ -859,7 +841,7 @@ return out.join('\n');})()"""
         watchU = watchUrl
         val done = HashSet<String>()
         for (name in SERVERS) {
-            if (done.size >= 5) break
+            if (done.size >= 5 || wall) break
             if (name == "Upload" && done.contains("Uqload")) continue
             pace(log, 2, "السيرفر $name")
             val before = web.hitList().toSet()
@@ -933,10 +915,10 @@ return out.join('\n');})()"""
         val watch = web.url()
         watchU = watch
         for (gi in 0 until minOf(gnames.size, 3)) {
-            if (pillFound.isNotEmpty()) break
+            if (pillFound.isNotEmpty() || wall) break
             var done = false
             for ((k, p) in pills.withIndex().sortedByDescending { it.value.q }) {
-                if (grp[k] != gi || done) continue
+                if (grp[k] != gi || done || wall) continue
                 pace(log, 2, "لمس جودة ${p.q}p مجموعة ${gi + 1}")
                 val before = web.hitList().toSet()
                 val hrefM = Regex("href=[\u0022\u0027]([^\u0022\u0027]*)").find(rawOf[p.i] ?: "")?.groupValues?.get(1) ?: ""

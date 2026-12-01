@@ -182,6 +182,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     }
 
     private var popupDialog: android.app.Dialog? = null
+    @Volatile private var popupLoaded = false
     private var popupTitle: android.widget.TextView? = null
 
     private fun hostOf(u: String): String = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
@@ -209,6 +210,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             }
             pw.webViewClient = object : WebViewClient() {
                 private var said = false
+                override fun onPageFinished(v: WebView?, url: String?) { try { popupLoaded = true } catch (_: Throwable) {} }
                 override fun onPageStarted(v: WebView?, url: String?, f: android.graphics.Bitmap?) {
                     lastPopupUrl = url ?: ""
                     if (!said) { said = true; log("النافذة بتحمّل: " + hostOf(url ?: "")) }
@@ -260,6 +262,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             val t0 = System.currentTimeMillis()
             var realSince = 0L
             var closed = false
+            popupLoaded = false
             val tick = object : Runnable {
                 override fun run() {
                     if (closed) return
@@ -268,14 +271,14 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                     val real = u.startsWith("http") || u.startsWith("blob:http")
                     if (real && realSince == 0L) {
                         realSince = System.currentTimeMillis()
-                        log("النافذة وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + hostOf(u) + " — هقفلها بعد ~1.2ث")
+                        log("النافذة وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + hostOf(u) + " — هستنى صفحتها تخلص تحميل الأول")
                     }
-                    val afterReal = if (realSince > 0L) System.currentTimeMillis() - realSince else 0L
-                    if ((realSince > 0L && afterReal >= 1200L) || el >= 4000L) {
+                    val loadedFor = if (popupLoaded && realSince > 0L) System.currentTimeMillis() - realSince else 0L
+                    if ((popupLoaded && realSince > 0L && loadedFor >= 1500L) || el >= 8000L) {
                         closed = true
                         popupsClosed++
                         val why = if (realSince > 0L) "بعد ~1.2ث من وصول رابط حقيقي (إجمالي " + (el / 1000) + "ث)" else "من غير ما توصل رابط حقيقي خلال " + (el / 1000) + "ث"
-                        log("نافذة الإعلان خلصت وقتها " + why + " — مش هقفلها، هسيبها مفتوحة في الخلفية (القفل هو اللي كان بيجيب الجدار)")
+                        log("صفحة النافذة خلصت تحميل (" + why + ") — هستنى ثانية ونص وبعدين أنزّلها الخلفية من غير ما أقفلها")
                         parkPopup(pw)
                         hd.postDelayed({ logFocus("بعد تنزيل النافذة للخلفية") }, 300)
                     } else hd.postDelayed(this, 200)
@@ -536,6 +539,15 @@ return best.tagName+'#'+(best.id||'')+'.'+((typeof best.className==='string'?bes
     /** نسجّل اللي الكليك عملّه فعلاً: أي نود اتضاف، أي أتريبيوت اتغير */
     suspend fun installClickWatch(): String = js(CLICKWATCHJS)
     suspend fun clickLog(): String = js("(function(){try{return (window.__mut||[]).join(' ⏎ ')}catch(e){return ''}})()")
+
+    /** نسجّل رأي الموقع في نافذته: window.open بترجع إيه وclosed بتبقى إيه بعد كام مللي (قراءة بس) */
+    suspend fun installOpenWatch(): String = js("""(function(){try{if(window.__opw)return 'already';window.__opw=1;window.__op=[];
+var o=window.open;window.open=function(){var w=null;try{w=o.apply(window,arguments);}catch(e){window.__op.push('open threw '+e);return null;}
+var t0=Date.now();function chk(){try{var c='?';try{c=w?String(w.closed):'null';}catch(e){c='err';}
+window.__op.push(Math.round((Date.now()-t0)/100)/10+'ث closed='+c);}catch(e){}}
+[100,300,600,1200,2500,4000,6000].forEach(function(d){setTimeout(chk,d);});
+return w;};return 'ok';}catch(e){return 'err'}})()""")
+    suspend fun openLog(): String = js("(function(){try{return (window.__op||[]).join(' | ')}catch(e){return ''}})()")
 
     /** مراقب الجدار: يسجّل كل ظهور بوقته ويخفي العنصر بصرياً (اللوج بيفضل يقول الحقيقة) */
     suspend fun installWallWatch(): String = js(WALLJS)
@@ -1383,6 +1395,7 @@ return out.join('\n');})()"""
             web.strictAds = true
             val tSnap = System.currentTimeMillis()
             if (tapAt == 0L) tapAt = tSnap
+            log("مراقب window.open: " + web.installOpenWatch())
             val snapBefore = web.snapNow()
             log("لقطة قبل اللمسة بـ" + (System.currentTimeMillis() - tSnap) + "ms")
             snapLog(log, snapBefore, cands)
@@ -1393,6 +1406,20 @@ return out.join('\n');})()"""
             if (snapRaw.isNotBlank()) snapLog(log, snapRaw, cands) else log("لقطة بعد اللمسة: الصفحة اتبدلت فمفيش لقطة جديدة — اللقطة اللي قبل اللمسة هي المعتمدة")
             val po0 = web.popupsOpened
             val wall0 = web.wallCount()
+            run {
+                val to = System.currentTimeMillis()
+                var said = 0
+                while (System.currentTimeMillis() - to < 10_000L) {
+                    val el = ((System.currentTimeMillis() - to) / 1000).toInt()
+                    if (el >= said) {
+                        said = el + 1
+                        log("مراقبة بعد اللمسة +" + el + "ث: الجدار=" + (if (web.wallCount() > wall0) "ظهر" else "لسه") + " | نوافذ مفتوحة=" + (web.popupsOpened - web.popupsClosed) + " | لينك النافذة=" + (if (web.lastPopupUrl.isBlank()) "-" else web.lastPopupUrl.take(40)) + " | قسم التحميل=" + (if (web.pillDump().isNotBlank()) "موجود" else "مش موجود"))
+                    }
+                    if (web.wallCount() > wall0) break
+                    delay(1000)
+                }
+                log("رأي الموقع في نافذته: " + web.openLog().take(300))
+            }
             // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL
             val tp = System.currentTimeMillis()
             log("لمست «تحميل» (محاولة $attempt) — براقب ظهور نافذة الإعلان أو الجدار")
@@ -1421,7 +1448,7 @@ return out.join('\n');})()"""
                 if (isStripped(web)) { val nw = reenterWatch(web, log); if (nw.isBlank()) return; w0 = nw; continue }
                 var pdNow = ""
                 val ts1 = System.currentTimeMillis()
-                while (System.currentTimeMillis() - ts1 < 5000L) { pdNow = web.pillDump(); if (pdNow.isNotBlank()) break; delay(250) }
+                while (System.currentTimeMillis() - ts1 < 20000L) { pdNow = web.pillDump(); if (pdNow.isNotBlank()) break; delay(250) }
                 log("فحص قسم التحميل بعد قفل النافذة: " + (if (pdNow.isNotBlank()) "اتفتح بعد " + (System.currentTimeMillis() - ts1) + "ms — مفيش انتظار زيادة" else "لسه مقفول بعد " + (System.currentTimeMillis() - ts1) + "ms"))
                 if (pdNow.isBlank()) {
                     web.windowBudget = 1

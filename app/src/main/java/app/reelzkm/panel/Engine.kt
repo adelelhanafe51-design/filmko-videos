@@ -53,6 +53,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     private val adHosts = AD_HOSTS
     private val okHosts = mutableListOf("cimanow", "cimamix", "freex2line", "redirectingfree", "href.li", "jetload", "vk.com", "vk.ru", "vkuser", "vkvideo", "cimanowtv", "cloudflare")
     private val blockedSeen = HashSet<String>()
+    @Volatile var allowNav = false
     fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
     fun isAd(h: String): Boolean = adHosts.any { h.contains(it) }
     fun isOk(h: String): Boolean = okHosts.any { h.contains(it) }
@@ -100,6 +101,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 if (sch == "about" || sch == "javascript") return false
                 if (sch != "http" && sch != "https") { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
                 val h = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
+                if (allowNav && h.isNotBlank()) { log("تحويل عادي (زي المتصفح) مسموح مؤقتاً: " + h); return false }
                 if (isAd(h) || !isOk(h)) { log("منعت تحويل خارجي/إعلان: " + h); return true }
                 return false
             }
@@ -819,10 +821,24 @@ return out.join('\n');})()"""
         checkAdblock(web, log, "صفحة المشاهدة")
         pace(log, 5, "كليك تبويب «تحميل» (بسرعة بيطلع جدار الإعلانات)")
         var opened = false
+        val w0 = web.url()
+        fun hostOf(u: String) = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
         for (attempt in 1..3) {
             val tab = step(log, "تبويب التحميل", "") { if (attempt == 3) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
             log("الخطوة 4/6 تبويب «تحميل» محاولة $attempt: " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(150)))
-            delay(2500)
+            web.allowNav = true
+            var left = false
+            val tw = System.currentTimeMillis()
+            while (System.currentTimeMillis() - tw < 35_000L) {
+                delay(1000)
+                val u = web.url()
+                if (hostOf(u) != hostOf(w0)) { if (!left) log("الصفحة اتحولت لوحدها (إعلان الموقع) — " + hostOf(u) + " — بستنى ترجع"); left = true }
+                else if (left) { log("رجعت لصفحة المشاهدة لوحدها"); break }
+                else if (System.currentTimeMillis() - tw > 12_000L) break
+            }
+            web.allowNav = false
+            if (left && hostOf(web.url()) != hostOf(w0)) { log("✗ الصفحة ما رجعتش لوحدها — وقفت (من غير رجوع يدوي)"); return }
+            if (left) delay(5000)
             if (checkAdblock(web, log, "بعد تبويب التحميل")) { delay(5000); continue }
             if (wall) { log("وقفت: الجدار ظهر بعد تبويب التحميل"); return }
             val pd = web.pillDump()

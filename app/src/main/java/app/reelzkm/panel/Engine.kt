@@ -304,15 +304,34 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
     fun isAd(h: String): Boolean = adHosts.any { h.contains(it) }
 
-    /** بحث أعمق: أي أثر للينك vk في الصفحة كلها — الأتريبيوتس، النصوص، والسكريبتات. قراءة بس، مفيش لمس ولا فتح */
+    /** بحث أعمق: الصفحة الرئيسية وكل iframe من نفس الأصل — أتريبيوتس، نصوص، سكريبتات، ولينكات <a>. قراءة بس */
     suspend fun vkHunt(): String = js("""(function(){try{
 var out=[];var seen={};var pat=/(?:https?:)?(?:\/\/)?(?:m\.)?vk\.com\/doc\d+_\d+/g;var bare=/doc\d{5,}_\d{3,}/g;
 function add(where,v){v=(v||'').replace(/\s+/g,'');if(!v)return;if(seen[v])return;seen[v]=1;out.push(where+' => '+v.slice(0,180));}
-try{var h=document.documentElement.outerHTML||'';var mm=h.match(pat)||[];for(var i=0;i<mm.length&&out.length<20;i++)add('html',mm[i]);}catch(e){}
-try{var ss=document.querySelectorAll('script');for(var j=0;j<ss.length;j++){var t=ss[j].textContent||'';var m1=t.match(pat)||[];for(var k=0;k<m1.length&&out.length<20;k++)add('script#'+j,m1[k]);var m2=t.match(bare)||[];for(var k2=0;k2<m2.length&&out.length<20;k2++)add('script#'+j,'vk.com/'+m2[k2]);}}catch(e){}
-try{var all=document.querySelectorAll('*');for(var a=0;a<all.length&&out.length<20;a++){var e=all[a];var at=e.attributes||{};for(var b=0;b<at.length;b++){var m3=(at[b].value||'').match(bare)||[];for(var c=0;c<m3.length&&out.length<20;c++)add('attr:'+at[b].name,'vk.com/'+m3[c]);}
-if(e.childElementCount===0){var tx=e.textContent||'';var m4=tx.match(pat)||[];for(var d=0;d<m4.length&&out.length<20;d++)add('text',m4[d]);}}}catch(e){}
+var ds=[['main',document]];
+var fr=document.querySelectorAll('iframe');
+for(var f=0;f<fr.length;f++){try{var cd=fr[f].contentDocument;if(cd)ds.push(['frame'+f,cd]);}catch(e){}}
+for(var n=0;n<ds.length;n++){var tag=ds[n][0];var d=ds[n][1];
+try{var h=(d.documentElement&&d.documentElement.outerHTML)||'';var mm=h.match(pat)||[];for(var i=0;i<mm.length&&out.length<24;i++)add(tag+':html',mm[i]);}catch(e){}
+try{var aa=d.querySelectorAll('a');for(var j=0;j<aa.length&&out.length<24;j++){var hv='';try{hv=aa[j].getAttribute('href')||'';}catch(e){}if(/vk\.com\/doc|vk\.com\/video/.test(hv)){var tx=((aa[j].innerText||aa[j].textContent||'')+'').replace(/\s+/g,' ').slice(0,20);add(tag+':a['+tx+']',hv);}}}catch(e){}
+try{var ss=d.querySelectorAll('script');for(var k=0;k<ss.length&&out.length<24;k++){var t=ss[k].textContent||'';var m2=t.match(pat)||[];for(var k2=0;k2<m2.length&&out.length<24;k2++)add(tag+':script',m2[k2]);}}catch(e){}
+try{var all=d.querySelectorAll('*');for(var a2=0;a2<all.length&&out.length<24;a2++){var e=all[a2];var at=e.attributes||{};for(var b=0;b<at.length&&out.length<24;b++){var m3=(at[b].value||'').match(bare)||[];for(var c=0;c<m3.length&&out.length<24;c++)add(tag+':attr:'+at[b].name,'vk.com/'+m3[c]);}}}catch(e){}
+}
 return out.join('\n');}catch(e){return ''}})()""")
+
+    /** كام iframe في الصفحة وإيه أصلها — عشان نعرف لو قسم الجودات جوه فريم */
+    suspend fun frameDump(): String = js("""(function(){try{var o=[];var fr=document.querySelectorAll('iframe');
+for(var i=0;i<fr.length&&o.length<8;i++){var s='';try{s=fr[i].getAttribute('src')||'';}catch(e){}var same='?';try{same=fr[i].contentDocument?'نفس الأصل':'أصل تاني'}catch(e){same='أصل تاني'}
+var r=null;try{r=fr[i].getBoundingClientRect()}catch(e){}
+o.push('frame'+i+' | '+same+' | '+(r?Math.round(r.width)+'x'+Math.round(r.height):'?')+' | '+s.slice(0,100));}
+return o.join('\n');}catch(e){return ''}})()""")
+
+    /** نسجّل أي حاجة الموقع بينسخها بنفسه (هوك سلبي، من غير أي لمس) */
+    suspend fun installClipWatch(): String = js("""(function(){try{if(window.__clipw)return 'already';window.__clipw=1;window.__clip='';
+try{if(navigator.clipboard&&navigator.clipboard.writeText){var w=navigator.clipboard.writeText.bind(navigator.clipboard);navigator.clipboard.writeText=function(t){try{window.__clip=String(t)}catch(e){}return w(t);};}}catch(e){}
+try{document.addEventListener('copy',function(){try{window.__clip=String(window.getSelection())}catch(e){}},true);}catch(e){}
+return 'ok';}catch(e){return 'err'}})()""")
+    suspend fun clipLog(): String = js("(function(){try{return window.__clip||''}catch(e){return ''}})()")
 
     /** شكل أيقونة النسخ وكود الـonclick بتاعها — عشان نعرف إزاي الموقع بيبني اللينك */
     suspend fun copyIconDump(): String = js("""(function(){try{var out=[];var all=document.querySelectorAll('a,button,i,span,img,div,svg');
@@ -1585,6 +1604,7 @@ return out.join('\n');})()"""
         if (vkRaw.isNotBlank()) log("لينكات vk في أيقونات النسخ (قراءة من الأتريبيوتس، من غير لمس): ⏎ " + vkRaw.take(700))
         var vkPick = pickVk(vkRaw)
         if (vkPick.isBlank()) {
+            log("هوك النسخ (سلبي): " + web.installClipWatch() + " | الفريمات: ⏎ " + web.frameDump().ifBlank { "مفيش فريمات" }.take(400))
             val hunt = web.vkHunt()
             if (hunt.isNotBlank()) log("بحث أعمق في الصفحة كلها (HTML وسكريبتات وأتريبيوتس): ⏎ " + hunt.take(900))
             vkPick = pickAny(hunt)

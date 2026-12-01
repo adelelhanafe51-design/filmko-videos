@@ -1691,12 +1691,12 @@ return out.join('\n');})()"""
                 kotlinx.coroutines.delay(900)
                 val ct = web.clipText()
                 if (ct.isNotBlank() && ct != before) log("اللي على الحافظة بعد الدوسة: " + ct.take(220))
-                vkPick = pickAny(ct)
-                if (vkPick.isBlank()) vkPick = pickAny(web.clipLog())
+                vkPick = pickClip(ct)
+                if (vkPick.isBlank()) vkPick = pickClip(web.clipLog())
                 if (vkPick.isBlank()) {
                     val hit = web.hitUnder()
                     log("الـWebView تحت الدوسة (للمعلومة): " + (if (hit.isBlank()) "مفيش" else hit.take(200)))
-                    vkPick = pickAny(hit)
+                    vkPick = pickClip(hit)
                 }
                 if (vkPick.isBlank()) { log("شكل أيقونة النسخ: ⏎ " + web.copyIconDump().take(400)); log("دوال النسخ: ⏎ " + web.copyFnDump().take(300)) }
             }
@@ -2034,4 +2034,14 @@ internal fun pickAny(raw: String): String {
     for (l in lines) if (l.contains("1080")) { val m = re.find(l); if (m != null) return norm(m.value) }
     for (l in lines) { val m = re.find(l); if (m != null) return norm(m.value) }
     return ""
+}
+
+/** من نص الحافظة: لينك mp4 (زي psv4.vkuserphoto.ru/s/v1/d/...) أو vk.com/doc — بالمطابقة بالشكل مش بالنص */
+internal fun pickClip(raw: String): String {
+    if (raw.isBlank()) return ""
+    val mp4 = Regex("""https?://[^\s"'<>]+?\.mp4[^\s"'<>]*""", RegexOption.IGNORE_CASE).find(raw)?.value
+    if (mp4 != null) return mp4.trim()
+    val vk = Regex("""(?:https?:)?//?(?:m\.)?vk\.com/(?:doc|video)\d+_\d+""").find(raw)?.value
+    if (vk != null) { var v = vk; if (v.startsWith("//")) v = "https:" + v; if (!v.startsWith("http")) v = "https://" + v; return v }
+    return pickAny(raw)
 }

@@ -128,6 +128,20 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         if (l.isNotEmpty()) log("قفلت " + l.size + " نافذة إعلان في آخر العملية")
     }
 
+    /** النافذة بتفضل مفتوحة (مش مقفولة) بس بتتحول لخلفية 1x1 — عشان الموقع ميشوفهاش «مقفولة» */
+    private fun parkPopup(pw: WebView) {
+        try { popupDialog?.dismiss() } catch (_: Throwable) {}
+        popupDialog = null
+        popupTitle = null
+        try {
+            val main = wv
+            val parent = main?.parent as? android.widget.FrameLayout
+            (pw.parent as? android.view.ViewGroup)?.removeView(pw)
+            if (parent != null) parent.addView(pw, android.widget.FrameLayout.LayoutParams(1, 1)) else pw.visibility = android.view.View.GONE
+        } catch (_: Throwable) {}
+        log("النافذة بقت في الخلفية (1x1) ولسه شغالة — مقفلتهاش")
+    }
+
     private fun closePopup(pw: WebView) {
         try { popupDialog?.dismiss() } catch (_: Throwable) {}
         popupDialog = null
@@ -259,9 +273,9 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                         closed = true
                         popupsClosed++
                         val why = if (realSince > 0L) "بعد ~1.2ث من وصول رابط حقيقي (إجمالي " + (el / 1000) + "ث)" else "من غير ما توصل رابط حقيقي خلال " + (el / 1000) + "ث"
-                        log("قفلت نافذة الإعلان " + why)
-                        closePopup(pw)
-                        hd.postDelayed({ logFocus("بعد قفل النافذة") }, 300)
+                        log("نافذة الإعلان خلصت وقتها " + why + " — مش هقفلها، هسيبها مفتوحة في الخلفية (القفل هو اللي كان بيجيب الجدار)")
+                        parkPopup(pw)
+                        hd.postDelayed({ logFocus("بعد تنزيل النافذة للخلفية") }, 300)
                     } else hd.postDelayed(this, 200)
                 }
             }
@@ -526,6 +540,9 @@ return best.tagName+'#'+(best.id||'')+'.'+((typeof best.className==='string'?bes
     suspend fun installWallWatch(): String = js(WALLJS)
     suspend fun wallCount(): Int = (js("(function(){try{return (window.__wallHits?window.__wallHits.length:0)+''}catch(e){return '0'}})()").toIntOrNull() ?: 0)
     suspend fun wallLast(): String = js("(function(){try{var h=window.__wallHits||[];return h.length?h[h.length-1]:''}catch(e){return ''}})()")
+
+    /** لقطة فورية للصفحة الحالية (بتتنفذ وتترجع في نفس النداء) */
+    suspend fun snapNow(): String = js(SNAPJS)
 
     /** اللقطة اللي اتاخدت في نفس لحظة لمسة «تحميل» (قبل أي سكريبت يقص أي حاجة) */
     suspend fun readSnap(): String = js("(function(){try{return window.__snapJ||''}catch(e){return ''}})()")
@@ -1016,6 +1033,10 @@ return out.join('\n');})()"""
             val d = bestFromPage(web, log, ek)
             if (d.isNotBlank()) { found.add(d); log("✓ لينك من مصدر الصفحة من غير كليك (" + ek + "): " + d.take(100)) }
         }
+        if (!u.contains("jetload") && !web.url().contains("jetload")) {
+            val d = pollWrittenLink(web, log, ek)
+            if (d.isNotBlank()) { found.add(d); return found.toList() }
+        }
         if (u.contains("jetload") || web.url().contains("jetload")) {
             val d0 = bestFromPage(web, log, "jetload أول ما الصفحة فتحت")
             if (d0.isNotBlank()) { found.add(d0); log("✓ لينك jetload من مصدر الصفحة من غير كليك: " + d0.take(100)); return found.toList() }
@@ -1168,6 +1189,30 @@ return out.join('\n');})()"""
         return best.first
     }
 
+    /** اللينك المكتوب في الصفحة: بيتقري كل 1.5ث من غير أي كليك، لحد 30ث */
+    private suspend fun pollWrittenLink(web: Web, log: (String) -> Unit, where: String, secs: Int = 30): String {
+        val t0 = System.currentTimeMillis()
+        var lastSay = -5L
+        while (System.currentTimeMillis() - t0 < secs * 1000L) {
+            val raw = web.mediaDump()
+            val lines = if (raw.isBlank()) emptyList() else raw.split("\n").map { it.trim() }.filter { it.isNotBlank() }
+            val ranked = lines.mapNotNull { l ->
+                val u = l.substringBefore(" | ").trim()
+                if (!u.startsWith("http")) null else u to qOf(u)
+            }.sortedByDescending { it.second }
+            val sec = (System.currentTimeMillis() - t0) / 1000
+            if (ranked.isNotEmpty()) {
+                for (l in lines.take(3)) log("  " + l.take(120))
+                log("✓ اللينك المكتوب في الصفحة ($where) بعد " + sec + "ث — أعلى جودة " + ranked.first().second + "p: " + ranked.first().first.take(100))
+                return ranked.first().first
+            }
+            if (sec - lastSay >= 5) { lastSay = sec; log("  ($where) +" + sec + "ث — لسه مفيش لينك مكتوب في الصفحة (" + web.js(TXTJS).take(60) + ")") }
+            delay(1500)
+        }
+        log("مفيش لينك مكتوب في الصفحة ($where) بعد " + secs + "ث")
+        return ""
+    }
+
     private fun autoCopy(u: String, log: (String) -> Unit) {
         if (!copiedLinks.add(u)) return
         try { onLink(u) } catch (_: Throwable) {}
@@ -1303,13 +1348,14 @@ return out.join('\n');})()"""
             web.strictAds = true
             val tSnap = System.currentTimeMillis()
             if (tapAt == 0L) tapAt = tSnap
+            val snapBefore = web.snapNow()
+            log("لقطة قبل اللمسة بـ" + (System.currentTimeMillis() - tSnap) + "ms")
+            snapLog(log, snapBefore, cands)
             val tab = step(log, "تبويب التحميل", "") { if (attempt == 5) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
             val tapMs = System.currentTimeMillis() - tSnap
             log("الخطوة 4/6 تبويب «تحميل» محاولة $attempt (" + tapMs + "ms): " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(150)))
             val snapRaw = web.readSnap()
-            val snapRead = System.currentTimeMillis() - tSnap
-            log("قراءة اللقطة بعد اللمسة بـ" + snapRead + "ms")
-            snapLog(log, snapRaw, cands)
+            if (snapRaw.isNotBlank()) snapLog(log, snapRaw, cands) else log("لقطة بعد اللمسة: الصفحة اتبدلت فمفيش لقطة جديدة — اللقطة اللي قبل اللمسة هي المعتمدة")
             val po0 = web.popupsOpened
             val wall0 = web.wallCount()
             // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL

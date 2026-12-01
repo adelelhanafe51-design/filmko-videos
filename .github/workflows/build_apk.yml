@@ -75,11 +75,15 @@ jobs:
         env:
           SEAL: ${{ secrets.SEAL_KEY }}
         run: |
+          # النسخة المتوقعة من المصدر نفسه: الفحص يتأكد إن الـ APK طلع فعلًا بنفس نسخة الفرع
+          WANT="$(grep -oP 'versionName\s+"\K[^"]+' src/app/build.gradle.kts | head -1)"
+          echo "source versionName: $WANT"
+          test -n "$WANT"
           python3 vid/tools/apk_verify.py \
             src/app/build/outputs/apk/release/app-release.apk \
             "$SEAL" \
             dbeafa1571942c90f19e1287349cb3abaf67ff7875fd5275ed76469f75d293c5 \
-            2.8.15
+            "$WANT"
       - uses: actions/upload-artifact@v4
         with:
           name: filmko-apk

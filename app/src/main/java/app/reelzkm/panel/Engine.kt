@@ -488,6 +488,8 @@ return out.join('\n');})()"""
 
     private val srvOf = HashMap<String, String>()
     private var curSrv = "السيرفر الأول"
+    private val ordOf = HashMap<String, Int>()
+    private var watchU = ""
 
     private suspend fun <T> step(log: (String) -> Unit, name: String, def: T, block: suspend () -> T): T = try {
         block()
@@ -517,7 +519,7 @@ return out.join('\n');})()"""
         if (!site.contains("://")) site = "https://$site"
         site = site.trimEnd('/')
         try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
-        srvOf.clear(); curSrv = "السيرفر الأول"
+        srvOf.clear(); ordOf.clear(); curSrv = "السيرفر الأول"
         log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
         val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
         log("الرئيسية: " + rootHtml.length + " حرف — " + web.url().take(70))
@@ -575,14 +577,16 @@ return out.join('\n');})()"""
             for (sv in order) {
                 if (out.size >= 3) break
                 val ents = cands.entries.filter { (srvOf[it.key] ?: curSrv) == sv && !it.key.contains("player.forafile.com") }
-                    .sortedByDescending { it.value }.map { it.key to it.value }
+                    .sortedWith(compareBy({ if (it.key.lowercase().contains("jetload")) 0 else 1 }, { ordOf[it.key] ?: 9999 })).map { it.key to it.value }
                 log("سيرفر $sv: " + ents.joinToString(" ") { (if (it.second > 0) it.second.toString() + "p" else "?") })
                 var got: Found? = null
                 for ((u, q) in ents) {
                     val direct: String
-                    if (kind(u).isNotEmpty()) direct = u else if (entryKind(u).isNotEmpty()) {
+                    val hostOk = try { URL(u).host.lowercase().let { h -> AD_HOSTS.none { h.contains(it) } } } catch (_: Throwable) { false }
+                    if (kind(u).isNotEmpty()) direct = u else if (hostOk) {
                         val before = web.hitList().toSet()
-                        val fresh = step(log, "صفحة وسيطة $sv ${q}p", emptyList<String>()) { interstitial(web, log, u, entryKind(u)) }
+                        val fresh = step(log, "صفحة وسيطة $sv ${q}p", emptyList<String>()) { interstitial(web, log, u, entryKind(u).ifBlank { "صفحة" }) }
+                        returnToWatch(web, log)
                         val pool = fresh + web.hitList().filter { !before.contains(it) }
                         direct = pool.firstOrNull { x -> try { kind(toDirect(x, log)).isNotEmpty() } catch (_: Throwable) { false } }?.let { toDirect(it, log) } ?: ""
                     } else continue
@@ -594,6 +598,22 @@ return out.join('\n');})()"""
             if (out.isNotEmpty()) res = out
         }
         return res
+    }
+
+    /** back to the watching page (same tab), then click the small top «تحميل» tab again */
+    private suspend fun returnToWatch(web: Web, log: (String) -> Unit) {
+        if (watchU.isBlank()) return
+        web.back()
+        delay(3000)
+        if (web.url().substringBefore("#") != watchU.substringBefore("#")) {
+            log("الرجوع وصل " + web.url().take(60) + " — بفتح صفحة المشاهدة نفسها")
+            web.load(watchU, 2500, 30000)
+        }
+        log("رجعت لصفحة المشاهدة — بكليك تبويب «تحميل» تاني")
+        pace(log, 3, "تبويب «تحميل» بعد الرجوع")
+        val t = step(log, "تبويب التحميل", "") { web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
+        log("تبويب «تحميل» بعد الرجوع: " + (if (t.isBlank()) "مش لاقيه" else t.take(110)))
+        delay(2500)
     }
 
     private fun entryKind(u: String): String {
@@ -613,7 +633,7 @@ return out.join('\n');})()"""
         val before = web.hitList().toSet()
         val h0 = if (doLoad) web.load(u, 2000, 30000) else web.html()
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
-        val labels = listOf("Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
+        val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
         var clicked = false
         val t0 = System.currentTimeMillis()
         val found = LinkedHashSet<String>()
@@ -624,6 +644,8 @@ return out.join('\n');})()"""
             val h = web.html()
             for (x in harvest(h)) if (kind(x).isNotEmpty()) found.add(x)
             for (x in web.hitList()) if (!before.contains(x) && kind(x).isNotEmpty()) found.add(x)
+            val vs = web.js("(function(){try{var o=[];document.querySelectorAll('video,video source').forEach(function(v){if(v.currentSrc)o.push(v.currentSrc);if(v.src)o.push(v.src);});return o.join('\\n')}catch(e){return ''}})()")
+            for (x in vs.split("\n")) { val t = x.trim(); if (t.startsWith("http") && kind(t).isNotEmpty()) { found.add(t); log("مشغل الفيديو: " + t.take(90)) } else if (t.startsWith("blob:")) log("مشغل الفيديو blob — بدور على mp4 في الصفحة") }
             if (found.isNotEmpty()) { log("لقيت ملف مباشر بعد " + sec + "ث: " + found.first().take(90)); break }
             if (sec % 5L == 0L) log("عدّاد $ek +" + sec + "ث — " + txt.take(70))
             if (!clicked && sec >= 3) {
@@ -710,7 +732,7 @@ return out.join('\n');})()"""
             delay(800)
         }
         log("روابط صفحة التحميل: " + seen.size)
-        for ((u, q) in seen) { cands[u] = q; srvOf[u] = curSrv }
+        for ((u, q) in seen) { cands[u] = q; srvOf[u] = curSrv; if (!ordOf.containsKey(u)) ordOf[u] = ordOf.size }
         for (u in harvest(web.html())) if (!cands.containsKey(u)) { cands[u] = 0; srvOf[u] = curSrv }
     }
 
@@ -734,6 +756,7 @@ return out.join('\n');})()"""
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
         step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
         val watchUrl = web.url()
+        watchU = watchUrl
         val done = HashSet<String>()
         for (name in SERVERS) {
             if (done.size >= 5) break

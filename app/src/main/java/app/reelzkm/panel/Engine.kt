@@ -902,6 +902,9 @@ return out.join('\n');})()"""
         val gnames = pills.map { it.group }.distinct().sortedBy { if (it.contains("خارق")) 0 else 1 }
         log("المجموعات بالترتيب: " + gnames.joinToString(" ، ") + " — الأولوية للمجموعة اللي فيها «خارق»")
         val grp = pills.map { gnames.indexOf(it.group) }
+        val okShape = gnames.any { it.contains("خارق") } && pills.any { it.q == 1080 }
+        log("مطابقة الشكل المتوقع: عنوان «خارق السرعة» " + (if (gnames.any { it.contains("خارق") }) "موجود" else "مش موجود") + " | «فائق السرعة» " + (if (gnames.any { it.contains("فائق") }) "موجود" else "مش موجود") + " | أحجام: " + pills.joinToString(",") { it.q.toString() + "p=" + it.size })
+        if (!okShape) log("⚠ الشكل مش مطابق للمتوقع — هكمل بحذر بحسب القائمة المقروءة فقط")
         val watch = web.url()
         watchU = watch
         for (gi in 0 until minOf(gnames.size, 3)) {
@@ -911,7 +914,7 @@ return out.join('\n');})()"""
                 if (grp[k] != gi || done) continue
                 pace(log, 2, "لمس جودة ${p.q}p مجموعة ${gi + 1}")
                 val before = web.hitList().toSet()
-                val hrefM = Regex("href=\\"([^\\"]*)\\"").find(rawOf[p.i] ?: "")?.groupValues?.get(1) ?: ""
+                val hrefM = Regex("href=[\u0022\u0027]([^\u0022\u0027]*)").find(rawOf[p.i] ?: "")?.groupValues?.get(1) ?: ""
                 val hh = try { if (hrefM.startsWith("http")) URL(hrefM).host.lowercase() else "" } catch (_: Throwable) { "" }
                 log("فحص قبل اللمس: " + p.q + "p [" + p.group + "] <" + p.tag + "> href=" + (hrefM.ifBlank { "-" }).take(90) + " host=" + hh.ifBlank { "نفس الصفحة" })
                 if (hh.isNotBlank() && (AD_HOSTS.any { hh.contains(it) } || !Regex("cimanow|forafile|jetload|vk|filemoon|uqload|freex2line|ok\\.ru|savefile").containsMatchIn(hh))) { log("تخطيت: الرابط رايح لـ $hh (مش موقع/ملف متوقع)"); continue }

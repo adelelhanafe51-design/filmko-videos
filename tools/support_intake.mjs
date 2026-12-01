@@ -309,6 +309,8 @@ if (!attached) {
   };
   if (year) tFields.year = sv(year);
   if (rdFull && rdFull.slice(0, 4) === year) tFields.rd = sv(rdFull);
+  // البوستر الأصلي من TMDb لو الكارت ما حملش بوستر (التهيئة ما بتكتبهوش) — عنوان بدون بوستر ممنوع
+  if (!card.poster && det.poster_path) card.poster = `https://image.tmdb.org/t/p/w500${det.poster_path}`;
   if (card.poster) tFields.poster = sv(card.poster);
   try { Object.assign(tFields, await schemaFields((path, params = {}) => tmdb(path, params), type, tmdbId)); } catch (e) { console.error('schema fields skipped:', e.message); }
   // القصة دايمًا بالعربي من TMDb (لو مفيش نص عربي بنسيبها فاضية)

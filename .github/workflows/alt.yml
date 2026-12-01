@@ -1,0 +1,24 @@
+name: alt
+on:
+  workflow_dispatch:
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: source repo (rules)
+        uses: actions/checkout@v5
+        with:
+          repository: adelelhanafe51-design/filmko-source
+          ref: prep-panel-2.8.15
+          token: ${{ secrets.SOURCE_PAT }}
+          path: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: copy primary -> alt
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: python3 alt.py

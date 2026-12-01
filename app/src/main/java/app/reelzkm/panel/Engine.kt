@@ -398,10 +398,10 @@ return out.join('\n');}catch(e){return ''}})()""")
         if (ref.isNotBlank()) req.addRequestHeader("Referer", ref)
         if (ua.isNotBlank()) req.addRequestHeader("User-Agent", ua)
         req.setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-        try { req.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, name) } catch (_: Throwable) {}
+        try { req.setTitle(name); req.allowScanningByMediaScanner() } catch (_: Throwable) {}
         val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
         val id = dm.enqueue(req)
-        "بدأ التنزيل (رقم $id): " + name.take(60) + " — الملف بيتنزل في مجلد Downloads"
+        "بدأ التنزيل (رقم $id): " + name.take(60) + " — هتلاقيه في تنزيلات الجهاز (Download)"
     } catch (t: Throwable) { "مش قادر أبدأ التنزيل: " + (t.message ?: "").take(80) }
     fun isOk(h: String): Boolean = okHosts.any { h.contains(it) }
 
@@ -456,6 +456,7 @@ return out.join('\n');}catch(e){return ''}})()""")
                 if (sch == "about" || sch == "javascript") return false
                 if (sch != "http" && sch != "https" && !u.startsWith("blob:http")) { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
                 val h = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
+                if (h.isNotBlank() && h.contains("jetload")) { log("jetload متوقف بأمر المستخدم — منعت فتحه: " + h); return true }
                 if (h.isNotBlank() && isAd(h)) { log("حجب كامل: التاب الرئيسي مش هيروح لإعلان: " + h); return true }
                 if (allowNav && h.isNotBlank()) { log("تحويل عادي مسموح مؤقتاً: " + h); return false }
                 if (!isOk(h)) { log("حجب كامل: منعت تحويل التاب الرئيسي لـ " + (if (h.isBlank()) u.take(50) else h)); return true }
@@ -1667,11 +1668,9 @@ return out.join('\n');})()"""
             } else if (d.isNotBlank()) log("اللينك اللي في الصفحة الخضرا ما عدّاش الفحص — هكمل عادي")
         }
         if (!greenDone) {
-            step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
-            pace(log, 2, "استنى بعد فتح قسم التحميل قبل لمس الجودة")
-            checkAdblock(web, log, "قسم التحميل")
-            step(log, "لمس الجودات", Unit) { pillPhase(web, log) }
-        } else log("مش هلمس أزرار الجودات خالص — اللينك اتاخد من نص الصفحة زي ما طلبت")
+            log("مفيش لينك على صفحة الموقع — بوقف. (jetload متوقف تماماً، وأزرار الجودات بتوصل له فمش هلمسها)")
+            return
+        } else log("اللينك اتاخد من صفحة الموقع نفسها — مفيش أي دورة زيادة")
         if (gotDirect) { log("اللينك المباشر في إيدنا — مفيش داعي لأي سيرفر أو دورة تانية"); return }
         if (pillFound.isNotEmpty()) { log("لقيت لينك من الجودات — بوقف (مفيش حاجة للسيرفرات)"); return }
         val watchUrl = web.url()
@@ -1723,8 +1722,10 @@ return out.join('\n');})()"""
             ?: pr.split("|").getOrElse(2) { "" }.trim().toLongOrNull()
         val small = total != null && total > 2 && total < 20_000_000L && kind(u) == "direct"
         if (total != null) log("حجم الملف: " + (total / 1_000_000) + " MB")
+        val jet = host.contains("jetload")
+        if (jet) log("لينك jetload — متوقف تماماً، مش هستخدمه: " + host)
         val forb = code == 403 || code == 401
-        val bad = adh || small || (!forb && ((!vid && !ct.startsWith("video/")) || ct.startsWith("text/") || ct.contains("html") || ct.contains("json"))) || code == 404 || code == 410
+        val bad = jet || adh || small || (!forb && ((!vid && !ct.startsWith("video/")) || ct.startsWith("text/") || ct.contains("html") || ct.contains("json"))) || code == 404 || code == 410
         if (forb && !adh && !small) {
             val jsU = u.replace("\\", "\\\\").replace("'", "\\'")
             try { webRef?.js("(function(){try{window.__chk='جاري';fetch('" + jsU + "',{method:'GET',headers:{'Range':'bytes=0-1'},credentials:'include'}).then(function(r){window.__chk='رد '+r.status}).catch(function(e){window.__chk='فشل' });return 'بدأت'}catch(e){return 'مش قادر'}})()") } catch (_: Throwable) {}

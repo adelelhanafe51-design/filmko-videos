@@ -1064,7 +1064,7 @@ return out.join('\n');})()"""
             if (d.isNotBlank()) { found.add(d); log("✓ لينك من مصدر الصفحة من غير كليك (" + ek + "): " + d.take(100)) }
         }
         if (!u.contains("jetload") && !web.url().contains("jetload")) {
-            val d = pollWrittenLink(web, log, ek, 10)
+            val d = pollWrittenLink(web, log, ek)
             if (d.isNotBlank()) { found.add(d); return found.toList() }
         }
         if (u.contains("jetload") || web.url().contains("jetload")) {
@@ -1236,6 +1236,17 @@ return out.join('\n');})()"""
         return best.first
     }
 
+    /** حساسات الجهاز الحقيقية: بنقول بس إيه اللي الصفحة شايفاه (مفيش أي قراءة مزيفة) */
+    suspend fun sensorReport(): String = js("(function(){try{var o=[];
+o.push('لمس='+(('ontouchstart' in window)?'نعم':'لأ')+' maxTouchPoints='+(navigator.maxTouchPoints||0));
+o.push('DeviceMotionEvent='+(('DeviceMotionEvent' in window)?'موجود':'مش موجود'));
+o.push('DeviceOrientationEvent='+(('DeviceOrientationEvent' in window)?'موجود':'مش موجود'));
+o.push('حركة='+(('ondevicemotion' in window)?'نعم':'لأ')+' ميل='+(('ondeviceorientation' in window)?'نعم':'لأ'));
+o.push('أنوية='+(navigator.hardwareConcurrency||'?'));
+o.push('شاشة='+screen.width+'x'+screen.height+' dpr='+(window.devicePixelRatio||1));
+try{o.push('قوة اللمس='+((typeof Touch!=='undefined'&&Touch.prototype&&('force' in Touch.prototype))?'مدعومة':'مش مدعومة'));}catch(e){}
+return o.join(' | ');}catch(e){return ''}})()""")
+
     /** كل زرار جودة في الصفحة الخضرا: الأتريبيوتس بتاعته (href/value/data-*) ونصه — من غير أي لمس */
     suspend fun greenButtons(): String = js("""(function(){try{var o=[];
 var els=document.querySelectorAll('a,button,input,div,span,li');
@@ -1247,17 +1258,6 @@ var s=(t+' '+bag).toLowerCase();
 if(!/1080|720|480|360|mp4|m3u8|تحميل|download/.test(s))continue;
 o.push(e.tagName+' | "'+t.slice(0,40)+'" | '+bag.slice(0,220));}
 return o.join('\n');}catch(e){return ''}})()""")
-
-    /** حساسات الجهاز الحقيقية: بنقول بس إيه اللي الصفحة شايفاه (مفيش أي قراءة مزيفة) */
-    suspend fun sensorReport(): String = js("(function(){try{var o=[];
-o.push('لمس='+(('ontouchstart' in window)?'نعم':'لأ')+' maxTouchPoints='+(navigator.maxTouchPoints||0));
-o.push('DeviceMotionEvent='+(('DeviceMotionEvent' in window)?'موجود':'مش موجود'));
-o.push('DeviceOrientationEvent='+(('DeviceOrientationEvent' in window)?'موجود':'مش موجود'));
-o.push('ميل الجهاز='+(('ondeviceorientation' in window)?'نعم':'لأ')+' حركة='+(('ondevicemotion' in window)?'نعم':'لأ'));
-o.push('لمس متعدد='+(navigator.hardwareConcurrency||'?')+' أنوية | جهاز='+(navigator.deviceMemory||'?'));
-o.push('دقة الشاشة='+screen.width+'x'+screen.height+' dpr='+(window.devicePixelRatio||1));
-try{o.push('قوة اللمس='+((typeof Touch!=='undefined'&&Touch.prototype&&('force' in Touch.prototype))?'مدعومة':'مش مدعومة'));}catch(e){}
-return o.join(' | ');}catch(e){return ''}})()""")
 
     /** اللينك المكتوب في الصفحة: بيتقري كل 1.5ث من غير أي كليك، لحد 30ث */
     private suspend fun pollWrittenLink(web: Web, log: (String) -> Unit, where: String, secs: Int = 30): String {
@@ -1469,6 +1469,7 @@ return o.join(' | ');}catch(e){return ''}})()""")
             snapLog(log, snapRaw, cands)
             val po0 = web.popupsOpened
             val wall0 = web.wallCount()
+            // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL
             val tp = System.currentTimeMillis()
             log("لمست «تحميل» (محاولة $attempt) — براقب ظهور نافذة الإعلان أو الجدار")
             var wallSeen = false
@@ -1544,7 +1545,7 @@ return o.join(' | ');}catch(e){return ''}})()""")
             log("الصفحة الخضرا: مش هلمس أي زرار فيها — هقرا اللينك المكتوب في الصفحة وأاخد أعلى جودة")
             web.greenBoost(log)
             log("حساسات الجهاز الحقيقية على الصفحة الخضرا: " + web.sensorReport().take(300))
-            log("أزرار الصفحة الخضرا وأتريبيوتسها: ⏎ " + web.greenButtons().take(900))
+            log("أزرار الصفحة الخضرا وأتريبيوتسها (من غير لمس): ⏎ " + web.greenButtons().take(900))
             val d = bestFromPage(web, log, "الصفحة الخضرا")
             if (d.isNotBlank() && valid(d, log)) {
                 pillFound.add(Found(kind(d), d, qOf(d), "الصفحة الخضرا"))
@@ -1557,7 +1558,7 @@ return o.join(' | ');}catch(e){return ''}})()""")
             pace(log, 5, "استنى بعد فتح قسم التحميل قبل لمس الجودة")
             checkAdblock(web, log, "قسم التحميل")
             step(log, "لمس الجودات", Unit) { pillPhase(web, log) }
-        } else log("اللينك كان مكتوب في الصفحة واتنسخ قبل أي لمسة — مش هلمس أزرار الجودات")
+        } else log("مش هلمس أزرار الجودات خالص — اللينك اتاخد من نص الصفحة زي ما طلبت")
         if (pillFound.isNotEmpty()) { log("لقيت لينك من الجودات — بوقف (مفيش حاجة للسيرفرات)"); return }
         val watchUrl = web.url()
         watchU = watchUrl

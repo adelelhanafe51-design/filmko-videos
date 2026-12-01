@@ -1,0 +1,22 @@
+name: z-headful-probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      SITES: https://cimanow.cc
+      HEADLESS: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: npm i --no-save playwright@1.49.1
+      - run: npx playwright install --with-deps chromium
+      - name: read-only search probe, real non-headless browser (no spoofing, no proxy, no captcha)
+        shell: bash
+        run: |
+          echo "RUNNER headful ip=$(curl -s https://api.ipify.org)"
+          xvfb-run -a -s "-screen 0 1280x900x24" node tools/browser_probe.mjs

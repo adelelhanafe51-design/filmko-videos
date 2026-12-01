@@ -2,7 +2,7 @@
 import { chromium } from 'playwright';
 const sites = (process.env.SITES || 'https://cimanow.cc,https://arabcima.net,https://getcima.net,https://cimamix.net,https://mazya.tv').split(',');
 const q = encodeURIComponent(process.env.Q || 'العنكبوت');
-const b = await chromium.launch({ headless: true });
+const b = await chromium.launch({ headless: process.env.HEADLESS !== 'false' });
 for (const site of sites) {
   const ctx = await b.newContext({ locale: 'ar-EG' });
   const p = await ctx.newPage();

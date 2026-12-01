@@ -319,6 +319,22 @@ if (!attached) {
     if (cr.cast.length) { tFields.cast = arr(cr.cast, sv); tFields.castIds = arr(cr.ids, iv); }
     if (cr.fallbacks.length) console.log('actor name fallback to original:', cr.fallbacks.join(', '));
   } catch (e) { console.error('cast skipped:', e.message); }
+  // بوستر أصلي لكل موسم (قرار المستخدم): بوستر الموسم من TMDb نفسه، مش بوستر المسلسل متكرر
+  if (type === 'series') {
+    try {
+      const sp = {};
+      const list = (det.seasons || []).filter((x) => Number(x.season_number) > 0).sort((a, b) => Number(a.season_number) - Number(b.season_number));
+      for (const sn of list.slice(0, 30)) {
+        const sd = await tmdb(`/tv/${tmdbId}/season/${sn.season_number}`, { language: 'en-US' }).catch(() => null);
+        const pp = sd && sd.poster_path;
+        if (pp) sp[String(sn.season_number)] = `https://image.tmdb.org/t/p/w500${pp}`;
+      }
+      if (Object.keys(sp).length) {
+        tFields.sp = { mapValue: { fields: Object.fromEntries(Object.entries(sp).map(([k, v]) => [k, sv(v)])) } };
+        console.log('season posters:', Object.keys(sp).join(','));
+      }
+    } catch (e) { console.error('season posters skipped:', e.message); }
+  }
   assertTitleComplete(tFields, titleId); // never write a doc the app cannot show
   await fs.patchDoc(`titles/${titleId}`, tFields);
   console.log(`title doc titles/${titleId} written (rd=${rdFull || 'none'})`);

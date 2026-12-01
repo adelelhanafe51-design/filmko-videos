@@ -123,6 +123,18 @@ jobs:
             done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
             [ "$ok" = 1 ] && return 0
             rm -f "$SRC"
+            # 2b) curl -L: روابط ملفات بترد 302 لسيرفر تاني (زي vk doc) — aria2 بيفشل عليها وyt-dlp بيرفضها
+            #     كـ"Unsupported URL" لأنها صفحة ملف مش رابط بث. ده تنزيل ملف مباشر، مسموح.
+            while IFS= read -r u; do
+              [ -n "$u" ] || continue
+              echo "curl source: $(printf '%s' "$u" | cut -c1-80)"
+              rm -f "$SRC"
+              curl -sSL --max-time 3000 --retry 2 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" ${REFERER:+-e "$REFERER"} -o "$SRC" "$u" || true
+              if [ -s "$SRC" ] && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
+              echo "curl source not a video, trying next"
+            done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
+            [ "$ok" = 1 ] && return 0
+            rm -f "$SRC"
             echo "no direct file from any source, trying page extraction (yt-dlp)"
             pip install -q --user yt-dlp
             while IFS= read -r u; do

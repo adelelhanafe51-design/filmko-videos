@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     private val logLines = ArrayList<String>()
     private var web: Web? = null
     private var job: Job? = null
+    private var scroll: ScrollView? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -88,6 +89,7 @@ class MainActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         val sv = ScrollView(this)
+        scroll = sv
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(14), dp(14), dp(30))
@@ -147,7 +149,7 @@ class MainActivity : Activity() {
         root.addView(label("نافذة الموقع (للتحقق البشري لو ظهر)", 13f))
         webHolder = FrameLayout(this).apply {
             setBackgroundColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, resources.displayMetrics.heightPixels - dp(90))
         }
         root.addView(webHolder)
 
@@ -282,6 +284,7 @@ class MainActivity : Activity() {
             webHolder.removeAllViews()
             val w = Web(this@MainActivity) { s -> log(s) }
             web = w
+            scroll?.post { scroll?.smoothScrollTo(0, webHolder.top) }
             val view = w.create()
             webHolder.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             val all = try { Hunt.run(w, site, names) { s -> log(s) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (t: Throwable) {

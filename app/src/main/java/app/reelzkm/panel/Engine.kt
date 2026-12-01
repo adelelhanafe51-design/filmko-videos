@@ -137,15 +137,32 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             "if(s.indexOf(t)>=0){e[i].click();return 'ok'}}return ''}catch(x){return ''}})()") == "ok"
     }
 
-    /** click the smallest visible element whose own text contains one of the labels; returns "tag:text" or "" */
+    /** click the smallest visible element (all same-origin frames too) containing a label; returns "TAG:text || rect || cover" or "" */
     suspend fun clickLabel(labels: List<String>): String {
         val arr = org.json.JSONArray(labels).toString()
-        return js("(function(){try{var L=" + arr + ";var els=document.querySelectorAll('a,button,div,span,input,p,li,h1,h2,h3');var best=null;var bl=1e9;" +
-            "for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.value||e.textContent||'')+'').replace(/\\s+/g,' ').trim();if(!t||t.length>60)continue;" +
-            "var ok=false;for(var j=0;j<L.length;j++){if(t.indexOf(L[j])>=0)ok=true;}if(!ok)continue;" +
-            "var r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;if(t.length<bl){bl=t.length;best=e;}}" +
-            "if(!best)return '';var tx=((best.innerText||best.value||best.textContent||'')+'').replace(/\\s+/g,' ').trim();" +
-            "try{best.scrollIntoView({block:'center'});}catch(e){}best.click();return best.tagName+':'+tx;}catch(x){return ''}})()")
+        val code = """(function(){try{var L=__L__;var best=null;var bl=1e9;var bd=null;
+function scan(doc){
+ var els=doc.querySelectorAll('a,button,div,span,input,p,li,h1,h2,h3,img');
+ for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.value||e.alt||e.textContent||'')+'').replace(/\s+/g,' ').trim();
+  if(!t||t.length>60)continue;var ok=false;for(var j=0;j<L.length;j++){if(t.indexOf(L[j])>=0)ok=true;}if(!ok)continue;
+  var r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;
+  if(t.length<bl){bl=t.length;best=e;bd=doc;}}
+ var fr=doc.querySelectorAll('iframe');
+ for(var k=0;k<fr.length;k++){try{var d=fr[k].contentDocument;if(d)scan(d);}catch(x){}}
+}
+scan(document);
+if(!best)return '';
+var tx=((best.innerText||best.value||best.alt||best.textContent||'')+'').replace(/\s+/g,' ').trim();
+try{best.scrollIntoView({block:'center'});}catch(e){}
+var r=best.getBoundingClientRect();
+var cov='free';
+try{var top=bd.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+ if(top&&top!==best&&!best.contains(top)&&!top.contains(best)){cov='covered by '+top.tagName+'.'+((top.className||'')+'').slice(0,30)+'#'+(top.id||'');
+  try{top.style.pointerEvents='none';}catch(e){}}}catch(e){}
+best.click();
+return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+' || view '+window.innerWidth+'x'+window.innerHeight;
+}catch(x){return ''}})()""".replace("__L__", arr)
+        return js(code)
     }
 
     /** visible short labels on the page, for diagnostics */
@@ -517,7 +534,7 @@ return out.join('\n');})()"""
         // نفضل على صفحة البوابة: العدّاد والزرار الأحمر «مشاهدة وتحميل» هناك. ممنوع رجوع.
         val s1 = System.currentTimeMillis()
         var redClicked = false
-        while (System.currentTimeMillis() - s1 < 60_000L) {
+        while (System.currentTimeMillis() - s1 < 20_000L) {
             val sec = (System.currentTimeMillis() - s1) / 1000
             val r = step(log, "الزرار الأحمر", "") { web.clickLabel(listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل")) }
             if (r.isNotBlank() && !r.contains("سيتم")) {
@@ -529,7 +546,7 @@ return out.join('\n');})()"""
             if (sec % 5L == 0L) log("انتظار صفحة البوابة +" + sec + "ث — " + web.url().take(60) + " — " + (if (web.js(HUMANJS) == "1") "تحقق/عدّاد ظاهر — " else "") + web.js(TXTJS).take(70))
             delay(1000)
         }
-        if (!redClicked) log("الزرار الأحمر ما ظهرش خلال 60ث — الصفحة " + web.url().take(90) + " — الأزرار: " + web.labelsDump().take(250))
+        if (!redClicked) log("الزرار الأحمر ما ظهرش خلال 20ث — الصفحة " + web.url().take(90) + " — الأزرار: " + web.labelsDump().take(250))
         else { delay(2500); drain(web, log, cands); log("بعد الزرار الأحمر الصفحة: " + web.url().take(110)) }
 
         var deadline = System.currentTimeMillis() + 120_000L
@@ -599,7 +616,8 @@ return out.join('\n');})()"""
                 log("استراتيجية فاشلة رقم $fails على " + cur.take(70))
                 if (fails >= 2) { log("وقفت المسار: استراتيجيتين فشلوا"); break }
             } else {
-                if (web.clickText("مشاهدة وتحميل") || web.clickText("شاهد وحمل")) log("إعادة كليك (مفيش زرار تحميل لسه)")
+                val rr = web.clickLabel(listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل"))
+                if (rr.isNotBlank() && !rr.contains("سيتم")) log("إعادة كليك الزرار الأحمر: " + rr.take(120))
             }
             delay(2500)
         }

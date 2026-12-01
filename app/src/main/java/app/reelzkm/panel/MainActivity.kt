@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -28,6 +29,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,6 +104,23 @@ class MainActivity : Activity() {
         setContentView(sv)
 
         root.addView(label("ريلزكم — لوحة بسيطة", 20f, true))
+
+        // اختبار الخلفية: هل المتصفح المخفي جوه خدمة يقدر يعمل الضغطة المطوّلة ويطلّع اللينك
+        root.addView(row(
+            btn("اختبار الخلفية") {
+                try {
+                    val i = Intent(this, ProbeService::class.java)
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                    log("بدأ اختبار الخلفية — اقفل الشاشة أو سيب التطبيق، وبعد دقيقة افتح «سجل الاختبار»")
+                } catch (t: Throwable) { log("مش قادر أبدأ الاختبار: " + (t.message ?: t.javaClass.simpleName)) }
+            },
+            btn("سجل الاختبار") {
+                try {
+                    logView.text = File(filesDir, "probe.txt").readText().ifBlank { "الملف فاضي — الاختبار لسه ما كتبش حاجة" }
+                    scroll?.post { scroll?.fullScroll(View.FOCUS_DOWN) }
+                } catch (t: Throwable) { log("مفيش سجل: " + (t.message ?: t.javaClass.simpleName)) }
+            }
+        ))
 
         // 1) GitHub
         root.addView(label("توكن GitHub", 16f, true))

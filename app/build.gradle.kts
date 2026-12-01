@@ -13,8 +13,8 @@ android {
         applicationId = "app.reelzkm.panel"
         minSdk = 23
         targetSdk = 34
-        versionCode = 1
-        versionName = "21"
+        versionCode = 30
+        versionName = "30"
     }
 
     signingConfigs {

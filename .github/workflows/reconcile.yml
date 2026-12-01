@@ -1,0 +1,23 @@
+name: reconcile
+on:
+  push:
+    branches: [reconcile]
+  workflow_dispatch:
+jobs:
+  r:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: selftest (create then delete on the primary, prove it propagates)
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: python3 reconcile.py --selftest
+      - name: full reconcile
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: python3 reconcile.py

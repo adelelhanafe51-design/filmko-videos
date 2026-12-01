@@ -1714,40 +1714,38 @@ return out.join('\n');})()"""
             delay(5000)
         }
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
-        val icon = web.vkAt1080()
-        if (icon.isNotBlank()) log("الأيقونة جنب 1080p في «فائق السرعة»: ⏎ " + icon.take(900))
-        var vkPick = pickAny(icon)
-        val vkRaw = web.vkLinks()
-        if (vkPick.isBlank() && vkRaw.isNotBlank()) log("لينكات vk في أيقونات النسخ (قراءة من الأتريبيوتس، من غير لمس): ⏎ " + vkRaw.take(700))
-        if (vkPick.isBlank()) vkPick = pickVk(vkRaw)
-        if (vkPick.isBlank()) {
-            log("هوك النسخ (سلبي): " + web.installClipWatch() + " | الفريمات: ⏎ " + web.frameDump().ifBlank { "مفيش فريمات" }.take(400))
-            val hunt = web.vkHunt()
-            if (hunt.isNotBlank()) log("بحث أعمق في الصفحة كلها (HTML وسكريبتات وأتريبيوتس): ⏎ " + hunt.take(900))
-            vkPick = pickAny(hunt)
+        var vkPick = ""
+        log("هعمل ضغط مطوّل حقيقي على أيقونة النسخ جنب 1080p في «فائق السرعة» — زي ما عملته بإيدك")
+        log("عدّادات: " + web.vkCounts().take(240))
+        log("جوّه أزرار الجودات: ⏎ " + web.pillDeepDump().take(1000))
+        val before = web.clipText()
+        val lp = web.longPressCopyIcon()
+        log("ضغط مطوّل: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(300)))
+        if (lp.isNotBlank()) {
+            kotlinx.coroutines.delay(1200)
+            val hit = web.hitUnder()
+            log("الـWebView تحت الضغط: " + (if (hit.isBlank()) "مفيش" else hit.take(240)))
+            vkPick = pickClip(hit)
+            val ct = web.clipText()
+            if (ct.isNotBlank() && ct != before) log("الحافظة بعد الضغط: " + ct.take(240))
+            if (vkPick.isBlank()) vkPick = pickClip(ct)
+            if (vkPick.isBlank()) vkPick = pickClip(web.clipLog())
+            if (vkPick.isBlank()) { log("شكل أيقونة النسخ: ⏎ " + web.copyIconDump().take(400)); log("دوال النسخ: ⏎ " + web.copyFnDump().take(300)) }
         }
         if (vkPick.isBlank()) {
-            log("مفيش أثر للينك في الـDOM — هدوس على أيقونة النسخ جنب 1080p في «فائق السرعة» وأاخد اللي بيتنسخ")
-            log("عدّادات 1: " + web.vkCounts().take(260))
-            log("جوّه أزرار الجودات: ⏎ " + web.pillDeepDump().take(1100))
-            kotlinx.coroutines.delay(600)
-            log("عدّادات 2 بعد 600ms: " + web.vkCounts().take(260))
-            val before = web.clipText()
-            val lp = web.longPressCopyIcon()
-            log("دوسة على أيقونة النسخ: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(300)))
-            if (lp.isNotBlank()) {
-                kotlinx.coroutines.delay(900)
-                val ct = web.clipText()
-                if (ct.isNotBlank() && ct != before) log("اللي على الحافظة بعد الدوسة: " + ct.take(220))
-                vkPick = pickClip(ct)
-                if (vkPick.isBlank()) vkPick = pickClip(web.clipLog())
-                if (vkPick.isBlank()) {
-                    val hit = web.hitUnder()
-                    log("الـWebView تحت الدوسة (للمعلومة): " + (if (hit.isBlank()) "مفيش" else hit.take(200)))
-                    vkPick = pickClip(hit)
-                }
-                if (vkPick.isBlank()) { log("شكل أيقونة النسخ: ⏎ " + web.copyIconDump().take(400)); log("دوال النسخ: ⏎ " + web.copyFnDump().take(300)) }
-            }
+            log("الضغط المطوّل ما جابش لينك — هقرا الـDOM")
+            val icon = web.vkAt1080()
+            if (icon.isNotBlank()) log("الأيقونة جنب 1080p في «فائق السرعة»: ⏎ " + icon.take(800))
+            vkPick = pickAny(icon)
+            val vkRaw = web.vkLinks()
+            if (vkPick.isBlank() && vkRaw.isNotBlank()) log("لينكات vk في الأتريبيوتس: ⏎ " + vkRaw.take(600))
+            if (vkPick.isBlank()) vkPick = pickVk(vkRaw)
+        }
+        if (vkPick.isBlank()) {
+            log("هوك النسخ (سلبي): " + web.installClipWatch() + " | الفريمات: ⏎ " + web.frameDump().ifBlank { "مفيش فريمات" }.take(300))
+            val hunt = web.vkHunt()
+            if (hunt.isNotBlank()) log("بحث أعمق في الصفحة كلها: ⏎ " + hunt.take(700))
+            vkPick = pickAny(hunt)
         }
         if (vkPick.isNotBlank()) {
             autoCopy(vkPick, log)

@@ -236,7 +236,7 @@ jobs:
               NSEG=$(( (SRC_DUR + 239) / 240 ))
               # fair share of the ~20 free concurrent jobs: films fetching right now split 18 slots (each film also holds its own fetch job)
               NF="$(gh run list -R "$GITHUB_REPOSITORY" -w fetch.yml -s in_progress -L 30 --json displayTitle -q '[.[]|select(.displayTitle|test(" mx"))]|length' 2>/dev/null || echo 1)"; case "$NF" in ''|*[!0-9]*) NF=1 ;; esac; [ "$NF" -ge 1 ] || NF=1
-              CAP=$(( (19 - NF) / NF )); [ "$CAP" -le 16 ] || CAP=16; [ "$CAP" -ge 2 ] || CAP=2
+              CAP=$(( (19 - NF) / NF )); [ "$CAP" -le 19 ] || CAP=19; [ "$CAP" -ge 2 ] || CAP=2
               echo "films fetching now: $NF, slice cap per film: $CAP"
               [ "$NSEG" -le "$CAP" ] || NSEG="$CAP"; [ "${PAR_TEST:-}" = 1 ] && NSEG=4; [ "$NSEG" -ge 2 ] || NSEG=2
               SL=$(( (SRC_DUR + NSEG - 1) / NSEG ))
@@ -398,15 +398,20 @@ jobs:
             n="$(basename "$f" .flk)"
             urls=()
             if [ -n "${MIRROR_REPOS:-}" ]; then
+              local mdir mpid=() mp
+              mdir="$(mktemp -d)"
               while IFS='=' read -r mr mt; do
                 if [ -z "$mr" ] || [ -z "$mt" ]; then continue; fi
-                if isfull "gh:$mr"; then echo "skip $mr (almost full)"; continue; fi
-                if ( export GH_TOKEN="$mt"
-                     gh release view "$TAG" -R "$mr" >/dev/null 2>&1 || gh release create "$TAG" -R "$mr" -t "$TAG" -n "mirror" >/dev/null 2>&1
-                     gh release upload "$TAG" "$f" -R "$mr" --clobber >/dev/null 2>&1 ); then
-                  urls+=("https://github.com/$mr/releases/download/$TAG/$n.flk")
-                fi
+                if isfull "gh:$mr"; then echo "skip $mr (almost full)" >&2; continue; fi
+                ( export GH_TOKEN="$mt"
+                  gh release view "$TAG" -R "$mr" >/dev/null 2>&1 || gh release create "$TAG" -R "$mr" -t "$TAG" -n "mirror" >/dev/null 2>&1
+                  gh release upload "$TAG" "$f" -R "$mr" --clobber >/dev/null 2>&1 \
+                    && echo "https://github.com/$mr/releases/download/$TAG/$n.flk" > "$mdir/$(printf '%s' "$mr" | tr '/' '_')" ) &
+                mpid+=($!)
               done <<< "$MIRROR_REPOS"
+              for mp in "${mpid[@]}"; do wait "$mp" || true; done
+              for mp in "$mdir"/*; do [ -s "$mp" ] && urls+=("$(cat "$mp")"); done
+              rm -rf "$mdir"
             fi
             if [ -n "${OBJ_BUCKET:-}" ] && [ -n "${OBJ_ENDPOINT:-}" ] && [ -n "${OBJ_KEY_ID:-}" ] && [ -n "${OBJ_SECRET:-}" ] && [ -n "${OBJ_PUBLIC_BASE:-}" ] && ! isfull s3; then
               if AWS_ACCESS_KEY_ID="$OBJ_KEY_ID" AWS_SECRET_ACCESS_KEY="$OBJ_SECRET" AWS_DEFAULT_REGION=auto aws s3 cp "$f" "s3://$OBJ_BUCKET/flk/$n.flk" --endpoint-url "$OBJ_ENDPOINT" >/dev/null 2>&1; then

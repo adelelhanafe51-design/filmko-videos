@@ -16,14 +16,21 @@ def req(method, url, body=None):
         if e.code == 404: return None
         raise
 
+def tmdb_of(d):
+    try:
+        return int(d.get("fields", {}).get("tmdbId", {}).get("integerValue", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 # pre-clean: leftovers from earlier runs (same z title) so the run is idempotent
 for d in (req("GET", base + "/titles") or {}).get("documents", []):
-    if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
+    if tmdb_of(d) == 10378:
         path = d["name"].split("/documents/")[1]
         r = req("DELETE", base + "/" + path)
         print("pre-clean delete", path, "->", "ok" if r is None else json.dumps(r)[:120])
 for d in (req("GET", base + "/pqueue") or {}).get("documents", []):
-    if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
+    if tmdb_of(d) == 10378:
         req("DELETE", base + "/" + d["name"].split("/documents/")[1])
 print("pre-clean done")
 _dbg = [d for d in (req("GET", base + "/titles") or {}).get("documents", []) if "Big Buck" in json.dumps(d.get("fields", {}).get("name", {}))]
@@ -49,7 +56,7 @@ try:
     f = job.get("fields", {})
     state = f.get("state", {}).get("stringValue")
     links = f.get("links", {}).get("arrayValue", {}).get("values", [])
-    quals = sorted({int(x["mapValue"]["fields"]["q"]["integerValue"]) for x in links}, reverse=True)
+    quals = sorted({int(x["mapValue"]["fields"]["q"].get("integerValue", 0)) for x in links}, reverse=True)
     print("hunt:", state, "| links:", len(links), "| qualities:", quals)
     ok = state == "found" and len(links) >= 2 and quals[0] >= 720
 
@@ -68,7 +75,7 @@ try:
     print("jobId:", job_id or "-")
     ok = ok and bool(job_id)
     titles = (req("GET", base + "/titles") or {}).get("documents", [])
-    ztitle = [d for d in titles if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378]
+    ztitle = [d for d in titles if tmdb_of(d) == 10378]
     print("title created:", len(ztitle))
     ok = ok and bool(ztitle)
     print("Z-HUNTER-TEST:", "PASS" if ok else "FAIL")
@@ -78,13 +85,13 @@ finally:
     if card_mid[0]:
         req("DELETE", base + "/adminsupport/main/msgs/" + card_mid[0])
     for d in (req("GET", base + "/pqueue") or {}).get("documents", []):
-        if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
+        if tmdb_of(d) == 10378:
             req("DELETE", base + "/" + d["name"].split("/documents/")[1])
             for it in d.get("fields", {}).get("items", {}).get("arrayValue", {}).get("values", []):
                 iid = it["mapValue"]["fields"]["id"]["stringValue"]
                 req("DELETE", base + "/pjstatus/" + iid)
     for d in (req("GET", base + "/titles") or {}).get("documents", []):
-        if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
+        if tmdb_of(d) == 10378:
             req("DELETE", base + "/" + d["name"].split("/documents/")[1])
     if old_sites is None:
         req("DELETE", base + "/hub/prep_sites")

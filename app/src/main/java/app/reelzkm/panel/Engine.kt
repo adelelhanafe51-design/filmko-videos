@@ -328,7 +328,7 @@ for(var k=0;k<sc.length;k++){var s=sc[k].textContent||'';if(s.length>400000)cont
   for(var n=0;n<keys.length;n++){if(u.indexOf(keys[n])>=0){add('0p',u);}}}}
 return out.join('\n');})()"""
 
-    private val VIDRX = Regex("""https?://[^\s"'<>]+?\.mp4(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+    private val VIDRX = Regex("""https?://[^\s"'<>]+?\.mp4(?!\.?[A-Za-z0-9])(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
     private val REVARX = Regex("""(?:https?:)?//[A-Za-z0-9.-]*cimanowtv\.com/uploads/[^\s"'<>\\]+?\.mp4(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
     private val JETRX = Regex("""https?://[A-Za-z0-9.-]*jetload\.[a-z]{2,6}/[^\s"'<>]*?[?&]link=([A-Za-z0-9_\-=%]+)""", RegexOption.IGNORE_CASE)
     private val VKRX = Regex("""https?://(?:vk\.(?:com|ru)|vkvideo\.ru)/(?:video|doc|s/v1/doc)[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
@@ -387,14 +387,16 @@ return out.join('\n');})()"""
     }
 
     /** kind of a direct file link by its host: jetload / vk / reva, or "" */
+    fun isMp4(u: String): Boolean = try { URL(u).path.lowercase().endsWith(".mp4") } catch (_: Throwable) { false }
+
     fun kind(u: String): String {
-        val low = u.lowercase()
         val host = try { URL(u).host.lowercase() } catch (_: Throwable) { return "" }
+        val mp4 = isMp4(u)
         return when {
-            host.contains("jetload") && low.contains(".mp4") -> "jetload"
+            host.contains("jetload") && mp4 -> "jetload"
             host.contains("vkuserphoto") -> "vk"
-            host.contains("cimanowtv") && low.contains(".mp4") -> "reva"
-            low.contains(".mp4") && AD_HOSTS.none { host.contains(it) } -> "direct"
+            host.contains("cimanowtv") && mp4 -> "reva"
+            mp4 && AD_HOSTS.none { host.contains(it) } -> "direct"
             else -> ""
         }
     }
@@ -546,16 +548,19 @@ return out.join('\n');})()"""
         // server entry pages (jetload / vk / reva) that show a countdown then a button: wait, click the real button, read the file link
         if (res.none { it.kind == "jetload" }) {
             val entries = cands.entries.sortedByDescending { it.value }.map { it.key to it.value }.filter { (u, _) -> kind(u).isEmpty() && entryKind(u).isNotEmpty() }
-            val doneKinds = HashSet<String>()
+                .sortedBy { if (entryKind(it.first) == "jetload") 0 else 1 }
+            log("صفحات سيرفرات للفتح (بالترتيب): " + entries.size)
             var tried = 0
-            for ((u, q) in entries.sortedBy { if (entryKind(it.first) == "jetload") 0 else 1 }) {
-                val ek = entryKind(u)
-                if (!doneKinds.add(ek) || tried >= 3) continue
+            for ((u, q) in entries) {
+                if (tried >= 6) break
+                if (u.contains("player.forafile.com") && entries.size > 1) { log("تخطيت مشغل forafile (مش صفحة تحميل): " + u.take(60)); continue }
                 tried++
+                val ek = entryKind(u)
                 val fresh = step(log, "صفحة وسيطة $ek", emptyList<String>()) { interstitial(web, log, u, ek) }
                 for (f in fresh) if (!cands.containsKey(f)) cands[f] = q
                 res = resolve(cands.map { it.key to it.value } + web.hitList().map { it to 0 }, log)
-                if (res.any { it.kind == "jetload" }) break
+                log("نتيجة " + ek + " " + (if (q > 0) q.toString() + "p" else "") + ": " + (if (res.isEmpty()) "ما طلعش ملف مباشر" else res.joinToString(",") { it.kind }))
+                if (res.isNotEmpty()) break
             }
         }
         return res
@@ -567,6 +572,7 @@ return out.join('\n');})()"""
             h.contains("jetload") -> "jetload"
             h.contains("vk.com") || h.contains("vk.ru") || h.contains("vkvideo") -> "vk"
             h.contains("cimanowtv") -> "reva"
+            h.contains("forafile") -> "forafile"
             else -> ""
         }
     }
@@ -577,11 +583,11 @@ return out.join('\n');})()"""
         val before = web.hitList().toSet()
         val h0 = if (doLoad) web.load(u, 2000, 30000) else web.html()
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
-        val labels = listOf("Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
+        val labels = listOf("Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
         var clicked = false
         val t0 = System.currentTimeMillis()
         val found = LinkedHashSet<String>()
-        while (System.currentTimeMillis() - t0 < 35_000L) {
+        while (System.currentTimeMillis() - t0 < 45_000L) {
             cleanAds(web, log)
             val sec = (System.currentTimeMillis() - t0) / 1000
             val txt = web.js(TXTJS)
@@ -696,6 +702,11 @@ return out.join('\n');})()"""
             delay(2500)
         }
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
+        step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
+        if (cands.keys.any { kind(it).isEmpty() && entryKind(it).isNotEmpty() }) {
+            log("لقيت روابط سيرفرات من أزرار الجودة — هفتحها بالترتيب (1080 ثم 720 ثم 480 ثم 360) بدل لمس صف السيرفرات")
+            return
+        }
         val watchUrl = web.url()
         for (name in SERVERS) {
             pace(log, 2, "السيرفر $name")
@@ -717,7 +728,6 @@ return out.join('\n');})()"""
                 break
             }
         }
-        step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
     }
 
     private suspend fun gate(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {

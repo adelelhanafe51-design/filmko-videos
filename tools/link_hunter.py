@@ -55,11 +55,26 @@ def search_urls(site, pat, q):
 def anchors(page_url, text):
     out = []
     for m in re.finditer(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', text, re.I | re.S):
-        href, label = m.group(1), re.sub(r"<[^>]+>", " ", m.group(2))
+        href, inner = m.group(1), m.group(2)
+        label = re.sub(r"<[^>]+>", " ", inner)
+        # poster cards often carry the title only in the img alt, not in text
+        label += " " + " ".join(re.findall(r'alt=["\']([^"\']+)["\']', inner))
         href = urllib.parse.urljoin(page_url, href)
         if href.startswith("http"):
             out.append((href, label.strip()))
     return out
+
+def is_match(cand_text, href, name):
+    """True when the candidate plausibly is the wanted title: word similarity on the
+    visible/alt label, or the normalized name words all present in the label or URL slug."""
+    if sim(cand_text, name) >= 0.5:
+        return True
+    want = set(norm(name).split())
+    if not want:
+        return False
+    slug = urllib.parse.unquote(urllib.parse.urlparse(href).path).replace("-", " ").replace("/", " ")
+    have = set(norm(cand_text + " " + slug).split())
+    return len(want & have) / len(want) >= 0.7
 
 def hunt_site(site, pat, name, kind, log):
     """Returns list of link dicts: {u, q, s, e}."""
@@ -69,7 +84,7 @@ def hunt_site(site, pat, name, kind, log):
         if not text:
             log.append(f"search fail {su}")
             continue
-        cands = [(h, l) for h, l in anchors(final, text) if sim(l, name) >= 0.5]
+        cands = [(h, l) for h, l in anchors(final, text) if is_match(l, h, name)]
         if not cands:
             log.append(f"no match on {su}")
             continue

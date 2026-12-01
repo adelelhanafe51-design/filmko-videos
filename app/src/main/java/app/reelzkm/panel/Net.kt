@@ -62,10 +62,10 @@ object Net {
     }
 
     /** "code|content-type|length" for a ranged GET (no body read); empty on failure */
-    fun probe(u: String, referer: String = "", cookie: String = ""): String = try {
+    fun probe(u: String, referer: String = "", cookie: String = "", ua: String = ""): String = try {
         val c = URL(u).openConnection() as HttpURLConnection
         c.connectTimeout = 12000; c.readTimeout = 15000; c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", UA); c.setRequestProperty("Range", "bytes=0-1")
+        c.setRequestProperty("User-Agent", if (ua.isBlank()) UA else ua); c.setRequestProperty("Range", "bytes=0-1")
         if (referer.isNotBlank()) c.setRequestProperty("Referer", referer)
         if (cookie.isNotBlank()) c.setRequestProperty("Cookie", cookie)
         val code = c.responseCode

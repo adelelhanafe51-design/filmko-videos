@@ -339,9 +339,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 if (sch == "about" || sch == "javascript") return false
                 if (sch != "http" && sch != "https" && !u.startsWith("blob:http")) { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
                 val h = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
-                if (h.isNotBlank() && isAd(h)) { log("حجب كامل: التاب الرئيسي مش هيروح لإعلان: " + h); return true }
-                if (allowNav && h.isNotBlank()) { log("تحويل عادي (زي المتصفح) مسموح مؤقتاً: " + h); return false }
-                if (!isOk(h)) { log("حجب كامل: منعت تحويل التاب الرئيسي لـ " + (if (h.isBlank()) u.take(50) else h)); return true }
+                if (h.isNotBlank() && isAd(h)) { log("حجب إعلان: التاب الرئيسي مش هيروح لـ " + h); return true }
+                if (h.isNotBlank() && allowNav) log("تحويل عادي (زي المتصفح): " + h)
                 return false
             }
 
@@ -1487,7 +1486,8 @@ return out.join('\n');})()"""
         val vid = path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".webm") || path.endsWith(".mkv")
         val ref = try { webRef?.url() ?: "" } catch (_: Throwable) { "" }
         val ck = try { if (ref.isBlank()) "" else (android.webkit.CookieManager.getInstance().getCookie(ref) ?: "") } catch (_: Throwable) { "" }
-        val pr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Net.probe(u, ref, ck) }
+        val ua = try { webRef?.wv?.settings?.userAgentString ?: "" } catch (_: Throwable) { "" }
+        val pr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Net.probe(u, ref, ck, ua) }
         val code = pr.substringBefore("|").toIntOrNull() ?: 0
         val ct = pr.split("|").getOrElse(1) { "" }.lowercase()
         val total = Regex("/(\\d+)").find(pr.split("|").getOrElse(2) { "" })?.groupValues?.get(1)?.toLongOrNull()

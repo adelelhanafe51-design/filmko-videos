@@ -6,6 +6,7 @@
         android:label="ريلزكم"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
+        android:hardwareAccelerated="true"
         android:theme="@style/PanelTheme">
         <activity
             android:name=".MainActivity"

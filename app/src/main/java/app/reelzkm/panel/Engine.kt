@@ -94,6 +94,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             val hd = android.os.Handler(android.os.Looper.getMainLooper())
             val t0 = System.currentTimeMillis()
             var realSince = 0L
+            val holdMs = (8000..11000).random().toLong()
             var blankLogged = false
             val tick = object : Runnable {
                 override fun run() {
@@ -103,12 +104,12 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                     if (real && realSince == 0L) { realSince = System.currentTimeMillis(); log("نافذة الإعلان وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + (try { URL(u.removePrefix("blob:")).host } catch (_: Throwable) { u.take(40) })) }
                     if (!real && el >= 2000 && !blankLogged && (el / 2000) % 1L == 0L) { }
                     if (el % 2000 < 700 || el < 700) log("نافذة الإعلان +" + (el / 1000) + "ث: " + (if (u.isBlank()) "(فاضي)" else u.take(70)) + (if (real) "" else " — لسه مش رابط حقيقي"))
-                    val doneReal = real && System.currentTimeMillis() - realSince >= 5000
-                    if (doneReal || el >= 15000) {
+                    val doneReal = real && System.currentTimeMillis() - realSince >= holdMs
+                    if (doneReal || el >= 22000) {
                         try { (pw.parent as? android.view.ViewGroup)?.removeView(pw); pw.stopLoading(); pw.loadUrl("about:blank"); pw.destroy() } catch (_: Throwable) {}
                         synchronized(popups) { popups.remove(pw) }
                         popupsClosed++
-                        log("قفلت نافذة الإعلان بعد " + (el / 1000) + "ث (" + (if (doneReal) "5ث بعد رابط حقيقي" else "الحد الأقصى 15ث، فضلت " + (if (real) "حقيقية" else "فاضية")) + ")")
+                        log("قفلت نافذة الإعلان بعد " + (el / 1000) + "ث (" + (if (doneReal) "" + (holdMs / 1000) + "ث بعد رابط حقيقي" else "الحد الأقصى 22ث، فضلت " + (if (real) "حقيقية" else "فاضية")) + ")")
                     } else hd.postDelayed(this, 600)
                 }
             }
@@ -370,7 +371,8 @@ return best.tagName+':'+nt(best).slice(0,20)+' || rect '+Math.round(r.left)+','+
             val t = android.os.SystemClock.uptimeMillis()
             val d = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
             w.dispatchTouchEvent(d); d.recycle()
-            delay(90)
+            val hold = (120..200).random().toLong()
+            delay(hold)
             val u = android.view.MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x, y, 0)
             w.dispatchTouchEvent(u); u.recycle()
             true
@@ -842,6 +844,11 @@ return out.join('\n');})()"""
         if (r.isNotBlank()) { adCloses++; log("إعلان فيديو ظاهر — ضغطت زرار الإغلاق: " + r.take(150)); delay(1500) }
     }
 
+    private suspend fun diag(web: Web, log: (String) -> Unit, tag: String) {
+        val d = web.js("(function(){try{var b=(document.body&&document.body.innerText||'').replace(/\\s+/g,' ');return 'url='+location.href.slice(0,80)+' | title='+(document.title||'').slice(0,40)+' | ready='+document.readyState+' | bodyLen='+b.length+' | a/button/li='+document.querySelectorAll('a,button,li').length+' | iframes='+document.querySelectorAll('iframe').length+' | text='+b.slice(0,120)}catch(e){return 'err '+e}})()")
+        log("تشخيص ($tag): " + d.take(330) + " | أزرار: " + web.labelsDump().take(120))
+    }
+
     private suspend fun pace(log: (String) -> Unit, sec: Int, before: String) {
         log("انتظار " + sec + "ث قبل: " + before)
         delay(sec * 1000L)
@@ -900,7 +907,8 @@ return out.join('\n');})()"""
             while (System.currentTimeMillis() - tl < 20_000L && (web.popupsOpened != web.popupsClosed || web.js("(function(){return document.readyState})()") != "complete")) delay(500)
             val T = System.currentTimeMillis()
             log("صفحة المشاهدة جاهزة (readyState=complete، نوافذ الإعلان مقفولة: " + web.popupsClosed + "/" + web.popupsOpened + ") — بستنى 5ث كاملة قبل الكليك")
-            delay(5000)
+            val extra = (0..2500).random().toLong()
+            delay(5000L + extra)
             log("عدّت 5ث من جاهزية الصفحة (" + (System.currentTimeMillis() - T) + "ms) — هكلك «تحميل» دلوقتي")
         }
         var opened = false
@@ -926,9 +934,13 @@ return out.join('\n');})()"""
                 delay(1000)
                 if (web.url().substringBefore("#") != w0.substringBefore("#")) { log("برجّع الصفحة المحفوظة (من غير رجوع): " + w0.take(80)); web.load(w0, 2500, 30000) }
                 else log("رجعت على صفحة المشاهدة المحفوظة")
-                pace(log, 5, "تبويب «تحميل» تاني بعد قفل نافذة الإعلان")
+                diag(web, log, "بعد الرجوع قبل الكليك التاني")
+                val wj = 5000L + (0..3500).random()
+                log("انتظار " + wj + "ms قبل كليك «تحميل» التاني (بيتغير كل مرة)")
+                delay(wj)
                 step(log, "تبويب التحميل", "") { web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
                 log("كليك «تحميل» تاني بعد قفل الإعلان")
+                diag(web, log, "بعد الكليك التاني بـ1ث")
                 val tw2 = System.currentTimeMillis()
                 while (System.currentTimeMillis() - tw2 < 12_000L) {
                     delay(1000)
@@ -956,6 +968,7 @@ return out.join('\n');})()"""
             opened = pd.isNotBlank()
             log("تأكيد فتح قسم التحميل: " + (if (opened) "اتفتح (" + pd.split("\n").size + " زرار جودة)" else "لسه مفتحش"))
             if (opened) break
+            diag(web, log, "القسم لسه مفتحش")
             log("القسم لسه مفتحش — بستنى 5ث وبحاول تاني")
             delay(5000)
         }

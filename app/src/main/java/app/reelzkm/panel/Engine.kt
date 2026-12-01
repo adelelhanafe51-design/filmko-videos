@@ -1723,66 +1723,29 @@ return out.join('\n');})()"""
         }
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
         var vkPick = ""
-        log("هعمل ضغط مطوّل حقيقي على أيقونة النسخ جنب 1080p في «فائق السرعة» — زي ما عملته بإيدك")
-        log("عدّادات: " + web.vkCounts().take(240))
-        log("جوّه أزرار الجودات: ⏎ " + web.pillDeepDump().take(1000))
+        log("الطريقة الوحيدة: ضغطة مطوّلة على يمين زرار 1080p في «فائق السرعة»، وبعدها بناخد اللي اتنسخ")
+        log("تحت نقطة الضغط قبل اللمسة: ⏎ " + web.pointStack().ifBlank { "مفيش" }.take(500))
+        log("هوك النسخ (سلبي): " + web.installClipWatch())
         val before = web.clipText()
         val lp = web.longPressCopyIcon()
-        log("ضغط مطوّل: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(280)))
-        log("تحت نقطة الضغط قبل اللمسة: ⏎ " + web.pointStack().ifBlank { "مفيش" }.take(600))
+        log("ضغطة مطوّلة: " + (if (lp.isBlank()) "مش لاقي الزرار" else lp.take(240)))
         if (lp.isNotBlank()) {
             kotlinx.coroutines.delay(400)
-            log("تحت نقطة الضغط بعد اللمسة: ⏎ " + web.pointStack().ifBlank { "مفيش" }.take(600))
-            log("الزرار بعد اللمسة: ⏎ " + web.vkAt1080().take(500))
+            log("تحت نقطة الضغط بعد اللمسة: ⏎ " + web.pointStack().ifBlank { "مفيش" }.take(500))
             kotlinx.coroutines.delay(800)
-            val hit = web.hitUnder()
-            log("الـWebView تحت الضغط: " + (if (hit.isBlank()) "مفيش" else hit.take(240)))
-            vkPick = pickClip(hit)
             val ct = web.clipText()
-            if (ct.isNotBlank() && ct != before) log("الحافظة بعد الضغط: " + ct.take(240))
-            if (vkPick.isBlank()) vkPick = pickClip(ct)
+            if (ct.isNotBlank() && ct != before) log("اللي على الحافظة: " + ct.take(200))
+            vkPick = pickClip(ct)
             if (vkPick.isBlank()) vkPick = pickClip(web.clipLog())
-            if (vkPick.isBlank()) { log("شكل أيقونة النسخ: ⏎ " + web.copyIconDump().take(400)); log("دوال النسخ: ⏎ " + web.copyFnDump().take(300)) }
-        }
-        if (vkPick.isBlank()) {
-            log("الضغط المطوّل ما جابش لينك — هقرا الـDOM")
-            val icon = web.vkAt1080()
-            if (icon.isNotBlank()) log("الأيقونة جنب 1080p في «فائق السرعة»: ⏎ " + icon.take(800))
-            vkPick = pickAny(icon)
-            val vkRaw = web.vkLinks()
-            if (vkPick.isBlank() && vkRaw.isNotBlank()) log("لينكات vk في الأتريبيوتس: ⏎ " + vkRaw.take(600))
-            if (vkPick.isBlank()) vkPick = pickVk(vkRaw)
-        }
-        if (vkPick.isBlank()) {
-            log("هوك النسخ (سلبي): " + web.installClipWatch() + " | الفريمات: ⏎ " + web.frameDump().ifBlank { "مفيش فريمات" }.take(300))
-            val hunt = web.vkHunt()
-            if (hunt.isNotBlank()) log("بحث أعمق في الصفحة كلها: ⏎ " + hunt.take(700))
-            vkPick = pickAny(hunt)
+            if (vkPick.isBlank()) vkPick = pickClip(web.hitUnder())
         }
         if (vkPick.isNotBlank()) {
             autoCopy(vkPick, log)
-            log("✓ لينك vk من أيقونة النسخ جنب أعلى جودة — اتنسخ زي ما هو (مفيش لمسة ومفيش فتح)")
+            log("✓ الرابط اتنسخ من زرار النسخ (شكل mp4) — مفيش أي فتح ولا تنقّل")
             return
         }
-        log("مفيش لينك vk في أيقونات النسخ — هكمل على jetload")
-        log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
-        var greenDone = false
-        run {
-            log("الصفحة الخضرا: مش هلمس أي زرار فيها — هقرا اللينك المكتوب في الصفحة وأاخد أعلى جودة")
-            web.greenBoost(log)
-            log("حساسات الجهاز الحقيقية على الصفحة الخضرا: " + web.sensorReport().take(300))
-            log("أزرار الصفحة الخضرا وأتريبيوتسها (من غير لمس): ⏎ " + web.greenButtons().take(900))
-            val d = bestFromPage(web, log, "الصفحة الخضرا")
-            if (d.isNotBlank() && valid(d, log)) {
-                pillFound.add(Found(kind(d), d, qOf(d), "الصفحة الخضرا"))
-                greenDone = true
-                log("✓ اتنسخ لينك الصفحة الخضرا قبل أي لمسة على jetload: " + d.take(100))
-            } else if (d.isNotBlank()) log("اللينك اللي في الصفحة الخضرا ما عدّاش الفحص — هكمل عادي")
-        }
-        if (!greenDone) {
-            log("مفيش لينك على صفحة الموقع — بوقف. (jetload متوقف تماماً، وأزرار الجودات بتوصل له فمش هلمسها)")
-            return
-        } else log("اللينك اتاخد من صفحة الموقع نفسها — مفيش أي دورة زيادة")
+        log("مفيش لينك mp4 اتنسخ — بوقف")
+        return
         if (gotDirect) { log("اللينك المباشر في إيدنا — مفيش داعي لأي سيرفر أو دورة تانية"); return }
         if (pillFound.isNotEmpty()) { log("لقيت لينك من الجودات — بوقف (مفيش حاجة للسيرفرات)"); return }
         val watchUrl = web.url()

@@ -170,7 +170,7 @@ class MainActivity : Activity() {
     private fun copy(name: String, text: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText(name, text))
-        Toast.makeText(this, "اتنسخ", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "تم نسخ " + name + " ✓", Toast.LENGTH_SHORT).show()
     }
 
     private fun addGh() {
@@ -289,7 +289,7 @@ class MainActivity : Activity() {
             scroll?.post { scroll?.smoothScrollTo(0, webHolder.top) }
             val view = w.create()
             webHolder.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            Hunt.onLink = { u -> runOnUiThread { copy("رابط", u) } }
+            Hunt.onLink = { u -> runOnUiThread { copy("الرابط", u); log("تم النسخ ✓ — الرابط بقى في الحافظة") } }
             val all = try { Hunt.run(w, site, names) { s -> log(s) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (t: Throwable) {
                 log("✗ العملية وقفت: " + (t.message ?: "").take(80)); emptyList()
             }

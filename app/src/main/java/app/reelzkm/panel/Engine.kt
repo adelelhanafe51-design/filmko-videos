@@ -68,15 +68,47 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         if (l.isNotEmpty()) log("قفلت " + l.size + " نافذة إعلان في آخر العملية")
     }
 
+    private fun closePopup(pw: WebView) {
+        try { (pw.parent as? android.view.ViewGroup)?.removeView(pw) } catch (_: Throwable) {}
+        synchronized(popups) { popups.remove(pw) }
+        try { pw.stopLoading() } catch (_: Throwable) {}
+        try { pw.loadUrl("about:blank") } catch (_: Throwable) {}
+        try { pw.destroy() } catch (_: Throwable) {}
+    }
+
+    /** نفس اللي كروم بيعمله: نوافذ متعددة، كوكيز طرف تالت، DOM storage، جافاسكريبت كامل، ميديا من غير لمسة، زووم */
+    private fun fullSettings(s: WebSettings) {
+        s.javaScriptEnabled = true
+        s.domStorageEnabled = true
+        s.databaseEnabled = true
+        s.loadsImagesAutomatically = true
+        s.blockNetworkImage = false
+        s.blockNetworkLoads = false
+        s.cacheMode = WebSettings.LOAD_DEFAULT
+        s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        s.setSupportMultipleWindows(true)
+        s.javaScriptCanOpenWindowsAutomatically = true
+        s.mediaPlaybackRequiresUserGesture = false
+        s.useWideViewPort = true
+        s.loadWithOverviewMode = true
+        s.setSupportZoom(true)
+        s.builtInZoomControls = true
+        s.displayZoomControls = false
+        s.textZoom = 100
+        s.setNeedInitialFocus(true)
+        s.setGeolocationEnabled(false)
+        s.setOffscreenPreRaster(true)
+        s.allowFileAccess = false
+        s.allowContentAccess = true
+        try { if (android.os.Build.VERSION.SDK_INT >= 29) s.forceDark = WebSettings.FORCE_DARK_OFF } catch (_: Throwable) {}
+    }
+
     private fun openPopup(resultMsg: android.os.Message?): Boolean {
         return try {
             val main = wv ?: return false
             val parent = main.parent as? android.widget.FrameLayout ?: return false
             val pw = WebView(ctx)
-            pw.settings.javaScriptEnabled = true
-            pw.settings.domStorageEnabled = true
-            pw.settings.setSupportMultipleWindows(false)
-            pw.settings.javaScriptCanOpenWindowsAutomatically = true
+            fullSettings(pw.settings)
             try { CookieManager.getInstance().setAcceptThirdPartyCookies(pw, true) } catch (_: Throwable) {}
             pw.webChromeClient = object : WebChromeClient() {
                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean { log("نافذة الإعلان طلبت نافذة تانية — بفتحها وبتتقفل مع الباقي"); return openPopup(resultMsg) }
@@ -103,24 +135,28 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             val hd = android.os.Handler(android.os.Looper.getMainLooper())
             val t0 = System.currentTimeMillis()
             var realSince = 0L
-            val holdMs = (8000..11000).random().toLong()
-            var blankLogged = false
+            var closed = false
             val tick = object : Runnable {
                 override fun run() {
+                    if (closed) return
                     val el = System.currentTimeMillis() - t0
                     val u = try { pw.url ?: "" } catch (_: Throwable) { "" }
                     val real = u.startsWith("http") || u.startsWith("blob:http")
-                    if (real && realSince == 0L) { realSince = System.currentTimeMillis(); log("نافذة الإعلان وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + (try { URL(u.removePrefix("blob:")).host } catch (_: Throwable) { u.take(40) })) }
-                    if (!real && el >= 2000 && !blankLogged && (el / 2000) % 1L == 0L) { }
-                    if (el % 2000 < 700 || el < 700) log("نافذة الإعلان +" + (el / 1000) + "ث: " + (if (u.isBlank()) "(فاضي)" else u.take(70)) + (if (real) "" else " — لسه مش رابط حقيقي"))
-                    val doneReal = real && System.currentTimeMillis() - realSince >= holdMs
-                    if (doneReal || el >= 22000) {
+                    if (real && realSince == 0L) {
+                        realSince = System.currentTimeMillis()
+                        log("نافذة الإعلان وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + (try { URL(u.removePrefix("blob:")).host } catch (_: Throwable) { u.take(40) }) + " — هقفلها بعد ~1ث")
+                    }
+                    val afterReal = if (realSince > 0L) System.currentTimeMillis() - realSince else 0L
+                    if ((realSince > 0L && afterReal >= 1000L) || el >= 3500L) {
+                        closed = true
                         popupsClosed++
-                        log("نافذة الإعلان فضلت مفتوحة (مش هقفلها دلوقتي، هتتقفل في آخر العملية) بعد " + (el / 1000) + "ث (" + (if (doneReal) "" + (holdMs / 1000) + "ث بعد رابط حقيقي" else "الحد الأقصى 22ث، فضلت " + (if (real) "حقيقية" else "فاضية")) + ")")
-                    } else hd.postDelayed(this, 600)
+                        val why = if (realSince > 0L) "بعد ~1ث من وصول رابط حقيقي (إجمالي " + (el / 1000) + "ث)" else "من غير ما توصل رابط حقيقي خلال " + (el / 1000) + "ث"
+                        log("قفلت نافذة الإعلان " + why)
+                        closePopup(pw)
+                    } else hd.postDelayed(this, 200)
                 }
             }
-            hd.postDelayed(tick, 600)
+            hd.postDelayed(tick, 200)
             true
         } catch (_: Throwable) { false }
     }
@@ -137,17 +173,19 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     fun create(): WebView {
         val w = WebView(ctx)
         val s = w.settings
-        s.javaScriptEnabled = true
-        s.domStorageEnabled = true
-        s.databaseEnabled = true
-        s.cacheMode = WebSettings.LOAD_DEFAULT
-        s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        s.setSupportMultipleWindows(true)
-        s.javaScriptCanOpenWindowsAutomatically = true
+        fullSettings(s)
         try {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(w, true)
+            cm.setAcceptFileSchemeCookies(true)
+        } catch (_: Throwable) {}
+        try {
+            log("إعدادات المتصفح الكامل: نوافذ متعددة ✔ — كوكيز طرف تالت ✔ — DOM storage ✔ — جافاسكريبت ✔ — ميديا من غير لمسة ✔ — زووم ✔")
+            val pkg = if (android.os.Build.VERSION.SDK_INT >= 26) android.webkit.WebView.getCurrentWebViewPackage() else null
+            log("محرّك العرض: " + (pkg?.packageName ?: "?") + " " + (pkg?.versionName ?: "?"))
+            log("الفرق الوحيد المتبقّي عن كروم: سلسلة UA = " + (s.userAgentString ?: "").take(170))
+            log("مش هغيّر الـ UA من نفسي — بتقول للموقع إنه ويب فيو. لو عايز تتغيّر قوللي وأنا أقولك قبلها.")
         } catch (_: Throwable) {}
         w.setDownloadListener { url, _, _, _, _ ->
             val u = url ?: ""
@@ -173,8 +211,9 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 if (sch == "about" || sch == "javascript") return false
                 if (sch != "http" && sch != "https" && !u.startsWith("blob:http")) { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
                 val h = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
+                if (h.isNotBlank() && isAd(h)) { log("حجب كامل: التاب الرئيسي مش هيروح لإعلان: " + h); return true }
                 if (allowNav && h.isNotBlank()) { log("تحويل عادي (زي المتصفح) مسموح مؤقتاً: " + h); return false }
-                if (isAd(h) || !isOk(h)) { log("حجب كامل: منعت تحويل التاب الرئيسي لـ " + h); return true }
+                if (!isOk(h)) { log("حجب كامل: منعت تحويل التاب الرئيسي لـ " + (if (h.isBlank()) u.take(50) else h)); return true }
                 return false
             }
 
@@ -962,6 +1001,7 @@ return out.join('\n');})()"""
             log("هوك المراقبة (قراءة بس): " + web.installHook())
             log("عدّت 5ث من جاهزية الصفحة (" + (System.currentTimeMillis() - T) + "ms) — هكلك «تحميل» دلوقتي")
         }
+        log("ملاحظة: النافذة اللي بتفتح مع «تحميل» الموقع هو اللي بيفتحها، بعد اللمسة بـ0.5-1ث. مفيش نافذة قبل اللمسة — التطبيق مش هيفتح إعلان بنفسه قبل اللمسة. هقفلها بعد ~1ث من فتحها.")
         var opened = false
         val w0 = web.url()
         fun hostOf(u: String) = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
@@ -983,10 +1023,10 @@ return out.join('\n');})()"""
             if (wallSeen) { if (!recoverWatch(web, log, w0)) { wall = true; return }; continue }
             log("نافذة الإعلان الأولى: " + (if (web.popupsOpened > po0) "اتفتحت بعد " + (System.currentTimeMillis() - tp) + "ms من اللمس" else "ما اتفتحتش خلال 14ث"))
             if (web.popupsOpened > po0) {
-                log("الموقع فتح " + (web.popupsOpened - po0) + " نافذة إعلان — بستنى تتقفل")
+                log("الموقع فتح " + (web.popupsOpened - po0) + " نافذة إعلان — هتتقفل بعد ~1ث من فتحها")
                 val tq = System.currentTimeMillis()
                 var lu2 = web.url()
-                while (System.currentTimeMillis() - tq < 28_000L && web.popupsClosed < web.popupsOpened) {
+                while (System.currentTimeMillis() - tq < 9_000L && web.popupsClosed < web.popupsOpened) {
                     delay(500)
                     val cu = web.url(); if (cu != lu2) { log("⚠ رابط التاب الرئيسي اتغير والإعلان مفتوح (+" + (System.currentTimeMillis() - tq) + "ms): " + cu.take(90)); lu2 = cu; diag(web, log, "عند تغيير الرابط") }
                 }

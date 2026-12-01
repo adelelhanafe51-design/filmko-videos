@@ -281,8 +281,10 @@ return best.tagName+':'+nt(best).slice(0,20)+' || rect '+Math.round(r.left)+','+
         var tapped = false
         if (cx != null && cy != null && iw != null && iw > 0 && w != null && w.width > 0) {
             val sc = w.width.toDouble() / iw
-            if (cy * sc < 0 || cy * sc >= w.height || cx * sc < 0 || cx * sc >= w.width) return r.substringBefore(" @") + " || خارج الشاشة y=" + Math.round(cy * sc) + " view " + w.width + "x" + w.height + " — ما لمستش"
-            tapped = tapAt(w, (cx * sc).toFloat(), (cy * sc).toFloat())
+            if (cy * sc < 0 || cy * sc >= w.height) return r.substringBefore(" @") + " || خارج الشاشة y=" + Math.round(cy * sc) + " view " + w.width + "x" + w.height + " — ما لمستش"
+            val cxs = Math.min(Math.max(cx * sc, 8.0), w.width - 8.0)
+            if (Math.abs(cxs - cx * sc) > 1) log("اللمسة x اتعدلت من " + Math.round(cx * sc) + " لـ " + Math.round(cxs) + " (الزرار طالع برا الشاشة يمين/شمال)")
+            tapped = tapAt(w, cxs.toFloat(), (cy * sc).toFloat())
             return r.substringBefore(" @") + " || tap@" + Math.round(cx * sc) + "," + Math.round(cy * sc) + " view-px " + w.width + "x" + w.height + (if (tapped) "" else " (tap failed)")
         }
         return r.substringBefore(" @") + " || no tap coords"

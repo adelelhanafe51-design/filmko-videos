@@ -1,0 +1,37 @@
+name: set-config
+on:
+  push:
+    branches: [inspect-db]
+  workflow_dispatch:
+jobs:
+  setcfg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: patch config/app
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          MINC: "100"
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request, urllib.parse
+          import jwt
+          sa=json.loads(os.environ['FIREBASE_SA']); now=int(time.time())
+          claim={'iss':sa['client_email'],'scope':'https://www.googleapis.com/auth/datastore',
+                 'aud':'https://oauth2.googleapis.com/token','iat':now,'exp':now+3600}
+          tok=json.load(urllib.request.urlopen(urllib.request.Request('https://oauth2.googleapis.com/token',
+              data=urllib.parse.urlencode({'grant_type':'urn:ietf:params:oauth:grant-type:jwt-bearer',
+              'assertion':jwt.encode(claim,sa['private_key'],algorithm='RS256')}).encode()),timeout=30))['access_token']
+          P=sa['project_id']; U=f"https://firestore.googleapis.com/v1/projects/{P}/databases/(default)/documents/config/app"
+          H={'Authorization':'Bearer '+tok,'Content-Type':'application/json'}
+          cur=json.load(urllib.request.urlopen(urllib.request.Request(U,headers=H),timeout=30))
+          print('before:',{k:(list(v.values())[0] if v else None) for k,v in (cur.get('fields') or {}).items() if k in ('minCode','latestCode','latestName','important','apkUrl')})
+          body={'fields':{'minCode':{'integerValue':os.environ['MINC']}}}
+          req=urllib.request.Request(U+'?updateMask.fieldPaths=minCode',data=json.dumps(body).encode(),headers=H,method='PATCH')
+          res=json.load(urllib.request.urlopen(req,timeout=30))
+          print('after minCode =',res['fields']['minCode'])
+          PY

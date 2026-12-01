@@ -113,6 +113,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     @Volatile var strictAds = false
     /** عدد النوافذ المسموحة في اللمسة الواحدة: واحدة بس (اللي الموقع بيفتحها) */
     @Volatile var windowBudget = 1
+    @Volatile var lastPopupUrl = ""
     private val blockedHosts = HashSet<String>()
     @Volatile var popupsOpened = 0
     @Volatile var popupsClosed = 0
@@ -209,6 +210,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             pw.webViewClient = object : WebViewClient() {
                 private var said = false
                 override fun onPageStarted(v: WebView?, url: String?, f: android.graphics.Bitmap?) {
+                    lastPopupUrl = url ?: ""
                     if (!said) { said = true; log("النافذة بتحمّل: " + hostOf(url ?: "")) }
                     try { popupTitle?.text = hostOf(url ?: "") } catch (_: Throwable) {}
                 }
@@ -1037,6 +1039,51 @@ return out.join('\n');})()"""
             if (d.isNotBlank()) { found.add(d); return found.toList() }
         }
         if (u.contains("jetload") || web.url().contains("jetload")) {
+            val pageTxt = web.js("(function(){try{return ((document.body.innerText||'')+'').replace(/\\s+/g,' ').slice(0,400)}catch(e){return ''}})()")
+            log("صفحة jetload: " + pageTxt.take(200))
+            val toks = nameTokens(pageTxt)
+            log("كلمات اسم الملف اللي هستخدمها للمطابقة: " + toks.take(8).joinToString(" "))
+            val d0 = bestFromPage(web, log, "jetload أول ما الصفحة فتحت")
+            if (d0.isNotBlank() && scoreLink(d0, toks) > 0) { found.add(d0); log("✓ لينك jetload من مصدر الصفحة: " + d0.take(100)); return found.toList() }
+            val blue = listOf("اضغط هنا للتحميل", "اضغط هنا للتحميل", "للتحميل", "اضغط هنا", "تحميل")
+            val c1 = web.tapLabel(blue)
+            log("لمسة طبيعية على زرار jetload الأزرق: " + (if (c1.isBlank()) "مفيش زرار بالشكل ده — هجرب أول خانة فوق" else c1.take(170)))
+            if (c1.isBlank()) log("أول خانة فوق: " + web.tapTopCell().take(150))
+            log("بفضل جوه الصفحة 12 ثانية زي مستخدم طبيعي")
+            for (i in 1..12) { delay(1000); if (i % 4 == 0) log("  +" + i + "ث جوه jetload — " + web.js(TXTJS).take(70)) }
+            val c2 = web.tapLabel(blue)
+            log("اللمسة التانية جوه jetload بعد 12ث (دي اللي بتجيب اللينك): " + (if (c2.isBlank()) "مفيش زرار — هجرب أول خانة فوق" else c2.take(150)))
+            if (c2.isBlank()) log("أول خانة فوق (تاني): " + web.tapTopCell().take(150))
+            delay(4000)
+            val raw = web.mediaDump()
+            val pool = LinkedHashSet<String>()
+            if (raw.isNotBlank()) for (l in raw.split("\n")) { val x = l.substringBefore(" | ").trim(); if (x.startsWith("http")) pool.add(x) }
+            for (x in web.hitList()) if (x.contains(".mp4") || x.contains("jetload")) pool.add(x)
+            val pop = web.lastPopupUrl
+            if (pop.isNotBlank()) log("لينك النافذة (مش هو المطلوب): " + pop.take(90))
+            val scored = pool.map { it to scoreLink(it, toks) }.filter { it.second > 0 }.sortedByDescending { it.second }
+            for ((x, sc) in scored.take(5)) log("مرشح (" + sc + "): " + x.take(110))
+            val pick = scored.firstOrNull()?.first ?: ""
+            if (pick.isNotBlank()) { found.add(pick); log("✓ اللينك اللي طابق اسم الملف/شكل jetload: " + pick.take(110)); return found.toList() }
+            log("مفيش لينك طابق اسم الملف — هكمل بالمسار العام")
+        }
+        log("مراقب الكليك: " + web.installClickWatch())
+        log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))
+        val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
+        var clicked = false
+        var retries = 0
+        var dlTried = false
+        val t0 = System.currentTimeMillis()
+        val found = LinkedHashSet<String>()
+        run {
+            val d = bestFromPage(web, log, ek)
+            if (d.isNotBlank()) { found.add(d); log("✓ لينك من مصدر الصفحة من غير كليك (" + ek + "): " + d.take(100)) }
+        }
+        if (!u.contains("jetload") && !web.url().contains("jetload")) {
+            val d = pollWrittenLink(web, log, ek)
+            if (d.isNotBlank()) { found.add(d); return found.toList() }
+        }
+        if (u.contains("jetload") || web.url().contains("jetload")) {
             val d0 = bestFromPage(web, log, "jetload أول ما الصفحة فتحت")
             if (d0.isNotBlank()) { found.add(d0); log("✓ لينك jetload من مصدر الصفحة من غير كليك: " + d0.take(100)); return found.toList() }
             val c1 = web.tapTopCell()
@@ -1211,6 +1258,24 @@ return out.join('\n');})()"""
         log("مفيش لينك مكتوب في الصفحة ($where) بعد " + secs + "ث")
         return ""
     }
+
+    private fun nameTokens(t: String): List<String> =
+        t.lowercase().replace(Regex("[^a-z0-9]+"), " ").split(" ").filter { it.length >= 4 }.distinct()
+
+    /** يفضّل اللينك اللي بيطابق اسم الملف وشكل jetload، ويستبعد لينك النافذة/الإعلان */
+    private fun scoreLink(u: String, toks: List<String>): Int {
+        val lu = u.lowercase()
+        val h = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
+        if (h.isNotBlank() && isAdHost(h)) return -100
+        var sc = 0
+        for (t in toks) if (lu.contains(t)) sc += 3
+        if (h.contains("jetload")) sc += 2
+        if (lu.contains(".mp4")) sc += 2
+        if (lu.contains("1xlite") || lu.contains("registration")) sc -= 50
+        return sc
+    }
+
+    private fun isAdHost(h: String): Boolean = AD_HOSTS.any { h.contains(it) }
 
     private fun autoCopy(u: String, log: (String) -> Unit) {
         if (!copiedLinks.add(u)) return

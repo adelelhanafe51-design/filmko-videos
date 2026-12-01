@@ -40,6 +40,15 @@ window.__wallScan=function(){try{
 if(!window.__wallMo){try{window.__wallMo=new MutationObserver(function(){try{window.__wallScan();}catch(e){}});window.__wallMo.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}
 window.__wallScan();return 'ok';}catch(e){return 'err'}})()"""
 
+private val MEDIAJS = """(function(){try{
+var out={};
+var re=/https?:\/\/[^\s"'<>\\]+?\.(?:mp4|m3u8|mkv|webm)(?:\?[^\s"'<>\\]*)?/gi;
+function add(u,src){try{u=String(u).replace(/\\u002F/g,'/').replace(/\\\//g,'/');if(u.indexOf('//')===0)u='https:'+u;if(!/^https?:/i.test(u))return;if(!/\.(mp4|m3u8|mkv|webm)/i.test(u))return;if(!out[u])out[u]=src;}catch(e){}}
+var html=document.documentElement.outerHTML||'';var m;re.lastIndex=0;while((m=re.exec(html))){add(m[0],'html');}
+var sc=document.querySelectorAll('script');for(var i=0;i<sc.length;i++){var s=sc[i].textContent||'';if(s.length>500000)continue;var r2=new RegExp(re.source,'gi');while((m=r2.exec(s))){add(m[0],'script');}}
+var el=document.querySelectorAll('*');for(var i=0;i<el.length&&i<3000;i++){var at=el[i].attributes;for(var j=0;j<at.length;j++){var v=at[j].value||'';if(v.indexOf('.mp4')<0&&v.indexOf('m3u8')<0)continue;var r3=new RegExp(re.source,'gi');while((m=r3.exec(v))){add(m[0],el[i].tagName+'@'+at[j].name);}}}
+var o=[];for(var k in out){o.push(out[k]+' | '+k);}return o.join('\n');}catch(e){return ''}})()"""
+
 private val CLICKABLESJS = """(function(){try{var o=[];var els=document.querySelectorAll('a,button,[onclick],[role=button],input[type=button],input[type=submit],h1,h2,h3,div[class*=btn],span[class*=btn],div[class*=download]');
 for(var i=0;i<els.length&&i<60;i++){var e=els[i];var r=e.getBoundingClientRect();if(r.width<8||r.height<8)continue;
 var t=((e.innerText||e.textContent||'')+'').replace(/\\s+/g,' ').trim().slice(0,40);
@@ -469,6 +478,9 @@ return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '
 }catch(x){return ''}})()"""
         return tapResult(js(tabJs.replace("__SNAP__", SNAPJS)))
     }
+
+    /** كل لينك ميديا مباشر في الصفحة نفسها: من الـ html، من السكريبتات، ومن أي أتريبيوت (data-* / onclick) */
+    suspend fun mediaDump(): String = js(MEDIAJS)
 
     /** زرار التحميل الحقيقي: العنصر اللي id/class بتاعه بيقول download/btn/dl — بيتقرا من الصفحة نفسها */
     suspend fun tapDownloadish(): String {
@@ -975,6 +987,10 @@ return out.join('\n');})()"""
         val before = web.hitList().toSet()
         val h0 = if (doLoad) web.load(u, 2000, 30000) else web.html()
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
+        run {
+            val d = bestFromPage(web, log, ek)
+            if (d.isNotBlank()) { found.add(d); log("✓ لينك من مصدر الصفحة من غير كليك (" + ek + "): " + d.take(100)) }
+        }
         log("مراقب الكليك: " + web.installClickWatch())
         log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))
         val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
@@ -1104,6 +1120,22 @@ return out.join('\n');})()"""
         for (u in pool) if (!cands.containsKey(u)) { cands[u] = 0; srvOf[u] = curSrv; added++ }
         log("اتضاف من اللقطة: " + added + " رابط جديد")
         return added
+    }
+
+    /** استخراج اللينك المباشر من مصدر الصفحة من غير أي كليك، وأعلى جودة */
+    private suspend fun bestFromPage(web: Web, log: (String) -> Unit, where: String): String {
+        val raw = web.mediaDump()
+        if (raw.isBlank()) { log("استخراج من مصدر الصفحة ($where): مفيش لينك ميديا مباشر"); return "" }
+        val lines = raw.split("\n").map { it.trim() }.filter { it.isNotBlank() }
+        log("استخراج من مصدر الصفحة ($where): " + lines.size + " لينك ميديا")
+        for (l in lines.take(4)) log("  " + l.take(120))
+        val ranked = lines.mapNotNull { l ->
+            val u = l.substringBefore(" | ").trim()
+            if (!u.startsWith("http")) null else u to qOf(u)
+        }.sortedByDescending { it.second }
+        val best = ranked.firstOrNull() ?: return ""
+        log("أعلى جودة في الصفحة: " + best.second + "p — " + best.first.take(100))
+        return best.first
     }
 
     private fun autoCopy(u: String, log: (String) -> Unit) {
@@ -1321,6 +1353,14 @@ return out.join('\n');})()"""
         }
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
+        run {
+            val d = bestFromPage(web, log, "قسم التحميل")
+            if (d.isNotBlank() && valid(d, log)) {
+                pillFound.add(Found(kind(d), d, qOf(d), "من مصدر الصفحة"))
+                log("✓ اللينك اتاخد من مصدر الصفحة من غير أي كليك ولا عداد: " + d.take(100))
+                return
+            }
+        }
         step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
         pace(log, 5, "استنى بعد فتح قسم التحميل قبل لمس الجودة")
         checkAdblock(web, log, "قسم التحميل")

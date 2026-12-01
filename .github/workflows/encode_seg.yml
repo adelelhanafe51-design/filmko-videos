@@ -54,16 +54,27 @@ jobs:
             URL="$(printf '%s\n' "$QL" | sed -n 1p)"
           fi
           [ -n "$URL" ] || { echo "no url"; exit 1; }
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq ffmpeg aria2 >/dev/null
-          mkdir -p work; SRC=work/src.bin
-          got=0
-          while IFS= read -r u; do
+          # tools without apt-get update (that alone was ~90s of every job)
+          setup_tools() {
+            command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 && return 0
+            sudo apt-get install -y -qq ffmpeg aria2 >/dev/null 2>&1 || true
+            command -v ffmpeg >/dev/null 2>&1 && return 0
+            echo "apt install unavailable: static ffmpeg fallback"
+            mkdir -p /opt/ffm
+            curl -fsSL --retry 3 --max-time 240 -o /tmp/ffm.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
+              && tar -xJf /tmp/ffm.tar.xz -C /opt/ffm --strip-components=1 && export PATH="/opt/ffm:$PATH" || true
+          }
+          setup_tools
+          mkdir -p work
+          # byte-range download: the slice reads only its own bytes straight off the source (ffmpeg issues
+          # an HTTP range request for -ss), instead of pulling the whole film on every slice runner
+          SRC=""
+          for u in $(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}"); do
             [ -n "$u" ] || continue
-            rm -f "$SRC"
-            if aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 --check-certificate=true ${REFERER:+--referer="$REFERER"} -d work -o src.bin "$u" && [ -s "$SRC" ]; then got=1; break; fi
-          done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
-          [ "$got" = 1 ] || { echo "download failed"; exit 1; }
+            if ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$u" 2>/dev/null | head -n1 | grep -q '[0-9]'; then SRC="$u"; break; fi
+          done
+          [ -n "$SRC" ] || { echo "no reachable source"; exit 1; }
+          echo "range source: $(printf '%s' "$SRC" | cut -c1-100)"
           H="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$SRC" | head -n1 | tr -d '\r')"
           W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" | head -n1 | tr -d '\r')"
           sf() {
@@ -88,7 +99,6 @@ jobs:
           echo "T_SEG_START $(date -u +%H:%M:%S) idx=$IDX start=$START len=$LEN q=$QUALS"
           ffmpeg -nostdin -loglevel error -y "${TIME[@]}" -i "$SRC" -filter_complex "$FC" "${ARGS[@]}"
           echo "T_SEG_DONE $(date -u +%H:%M:%S)"
-          rm -f "$SRC"
           TAG="part-$VID"
           for q in $QUALS; do gh release upload "$TAG" "work/seg-$q-$IDX.mp4" --clobber & done
           wait

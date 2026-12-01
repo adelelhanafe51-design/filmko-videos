@@ -61,6 +61,16 @@ object Net {
         } catch (_: Throwable) { "" }
     }
 
+    /** "code|content-type|length" for a ranged GET (no body read); empty on failure */
+    fun probe(u: String): String = try {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 12000; c.readTimeout = 15000; c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", UA); c.setRequestProperty("Range", "bytes=0-1")
+        val code = c.responseCode
+        val r = code.toString() + "|" + (c.contentType ?: "") + "|" + (c.getHeaderField("Content-Range") ?: c.getHeaderField("Content-Length") ?: "")
+        c.disconnect(); r
+    } catch (t: Throwable) { "" }
+
     fun bitmap(u: String): Bitmap? = try {
         val c = URL(u).openConnection() as HttpURLConnection
         c.connectTimeout = 10000

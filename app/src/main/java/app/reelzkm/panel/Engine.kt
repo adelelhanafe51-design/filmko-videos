@@ -220,11 +220,15 @@ return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '
 
     suspend fun pillDump(): String = js("""(function(){try{var qs=['1080p','720p','480p','360p'];var els=document.querySelectorAll('a,button,div,span,li,label,p');var o=[];
 function nt(e){return ((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();}
+var heads=[];for(var h=0;h<els.length;h++){var ht=nt(els[h]);if(ht.indexOf('الجودات')===0&&ht.length<50){var hr=els[h].getBoundingClientRect();var dd=false;for(var c=0;c<els[h].children.length;c++){if(nt(els[h].children[c])===ht)dd=true;}if(!dd)heads.push([hr.top+window.pageYOffset,ht]);}}
 for(var i=0;i<els.length;i++){var e=els[i];var t=nt(e);if(!t||t.length>16)continue;var q='';for(var j=0;j<qs.length;j++){if(t.indexOf(qs[j])===0)q=qs[j];}if(!q)continue;
  var dup=false;for(var c=0;c<e.children.length;c++){if(nt(e.children[c])===t){dup=true;break;}}if(dup)continue;
  var r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;
+ var ay=r.top+window.pageYOffset;var gn='';for(var k=0;k<heads.length;k++){if(heads[k][0]<=ay)gn=heads[k][1];}
+ var sz='';try{sz=nt(e.parentElement).replace(t,'').trim().slice(0,18);}catch(x){}
+ var oh=(e.outerHTML||'');var ic=/rocket/i.test(oh)?'rocket':(/cloud/i.test(oh)?'cloud':'?');
  e.setAttribute('data-rzp',''+o.length);
- o.push(o.length+'|'+q+'|'+e.tagName+'|'+Math.round(r.left)+','+Math.round(r.top+window.pageYOffset)+','+Math.round(r.width)+'x'+Math.round(r.height)+'|'+(e.outerHTML||'').replace(/\s+/g,' ').slice(0,170));}
+ o.push(o.length+'|'+q+'|'+e.tagName+'|'+Math.round(r.left)+','+Math.round(ay)+','+Math.round(r.width)+'x'+Math.round(r.height)+'|'+gn+'|'+sz+'|'+ic+'|'+oh.replace(/\s+/g,' ').slice(0,170));}
 return o.join('\n');}catch(x){return ''}})()""")
 
     suspend fun tapPill(i: Int): String = tapResult(js("""(function(){try{var e=document.querySelector('[data-rzp="$i"]');if(!e)return '';
@@ -617,6 +621,7 @@ return out.join('\n');})()"""
                         val pool = fresh + web.hitList().filter { !before.contains(it) }
                         direct = pool.firstOrNull { x -> try { kind(toDirect(x, log)).isNotEmpty() } catch (_: Throwable) { false } }?.let { toDirect(it, log) } ?: ""
                     } else continue
+                    if (direct.isNotBlank() && !valid(direct, log)) continue
                     log("سيرفر $sv جودة " + (if (q > 0) q.toString() + "p" else "؟") + ": " + (if (direct.isBlank()) "ما طلعش ملف مباشر" else "✓ " + direct.take(90)))
                     if (direct.isNotBlank()) { got = Found(kind(direct), direct, if (q > 0) q else qOf(direct), sv); break }
                 }
@@ -823,27 +828,45 @@ return out.join('\n');})()"""
 
     private val pillFound = ArrayList<Found>()
 
+    /** inspect a candidate before showing it: host, path, content-type. Only clear failures reject. */
+    private suspend fun valid(u: String, log: (String) -> Unit): Boolean {
+        val host = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
+        val adh = AD_HOSTS.any { host.contains(it) }
+        val path = try { URL(u).path.lowercase() } catch (_: Throwable) { "" }
+        val vid = path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".webm") || path.endsWith(".mkv")
+        val pr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Net.probe(u) }
+        val code = pr.substringBefore("|").toIntOrNull() ?: 0
+        val ct = pr.split("|").getOrElse(1) { "" }.lowercase()
+        val bad = adh || (!vid && !ct.startsWith("video/")) || ct.startsWith("text/") || ct.contains("html") || ct.contains("json") || code == 404 || code == 410
+        log("فحص الرابط: host=" + host + " | مسار " + (if (vid) "ملف فيديو" else "مش ملف فيديو") + " | رد=" + (if (pr.isBlank()) "ما اتفحصش" else pr.take(80)) + " ⇒ " + (if (bad) "مرفوض" else if (code in 200..206) "سليم" else "مقبول (السيرفر ما سمحش بالفحص)"))
+        return !bad
+    }
+
     /** tap each quality pill by real touch (first group first), follow the page, read the direct file, come back */
     private suspend fun pillPhase(web: Web, log: (String) -> Unit) {
         val dump = web.pillDump()
         if (dump.isBlank()) { log("أزرار الجودة: مفيش عناصر 1080p/720p/480p/360p في الصفحة"); return }
-        class P(val i: Int, val q: Int, val tag: String)
-        val pills = ArrayList<P>(); val grp = ArrayList<Int>()
+        class P(val i: Int, val q: Int, val tag: String, val group: String, val size: String, val icon: String)
+        val pills = ArrayList<P>()
         var g = 0; var last = 99999
         for (line in dump.split("\n")) {
-            val f = line.split("|", limit = 5); if (f.size < 5) continue
+            val f = line.split("|", limit = 8); if (f.size < 8) continue
             val q = qOf(f[1]); val i = f[0].toIntOrNull() ?: continue
             if (q >= last) g++
             last = q
-            pills.add(P(i, q, f[2])); grp.add(g)
-            log("زرار جودة [مجموعة ${g + 1}] " + f[1] + " <" + f[2] + "> " + f[3] + " — " + f[4].take(150))
+            val gname = f[4].ifBlank { "مجموعة ${g + 1}" }
+            pills.add(P(i, q, f[2], gname, f[5], f[6]))
+            log("قائمة الأزرار: [" + gname + "] " + f[1] + " | حجم " + f[5] + " | أيقونة " + f[6] + " | <" + f[2] + "> " + f[3] + " — " + f[7].take(140))
         }
+        val gnames = pills.map { it.group }.distinct().sortedBy { if (it.contains("خارق")) 0 else 1 }
+        log("المجموعات بالترتيب: " + gnames.joinToString(" ، ") + " — الأولوية للمجموعة اللي فيها «خارق»")
+        val grp = pills.map { gnames.indexOf(it.group) }
         val watch = web.url()
         watchU = watch
-        for (gi in 0..minOf(grp.maxOrNull() ?: 0, 2)) {
+        for (gi in 0 until minOf(gnames.size, 3)) {
             if (pillFound.size >= 2) break
             var done = false
-            for ((k, p) in pills.withIndex()) {
+            for ((k, p) in pills.withIndex().sortedByDescending { it.value.q }) {
                 if (grp[k] != gi || done) continue
                 pace(log, 2, "لمس جودة ${p.q}p مجموعة ${gi + 1}")
                 val before = web.hitList().toSet()
@@ -859,11 +882,12 @@ return out.join('\n');})()"""
                     fresh += step(log, "صفحة الجودة", emptyList<String>()) { interstitial(web, log, now, entryKind(now).ifBlank { "صفحة" }, false) }
                 }
                 fresh += web.hitList().filter { !before.contains(it) }
-                val d = fresh.firstOrNull { x -> try { kind(toDirect(x, log)).isNotEmpty() } catch (_: Throwable) { false } }?.let { toDirect(it, log) } ?: ""
+                var d = fresh.firstOrNull { x -> try { kind(toDirect(x, log)).isNotEmpty() } catch (_: Throwable) { false } }?.let { toDirect(it, log) } ?: ""
+                if (d.isNotBlank() && !valid(d, log)) d = ""
                 log("نتيجة ${p.q}p مجموعة ${gi + 1}: " + (if (d.isBlank()) "ما طلعش ملف مباشر" else "✓ " + d.take(90)))
                 if (now.substringBefore("#") != watch.substringBefore("#")) returnToWatch(web, log)
                 if (d.isNotBlank()) {
-                    pillFound.add(Found(kind(d), d, p.q, if (kind(d) == "jetload") "Jetload" else "مجموعة ${gi + 1}"))
+                    pillFound.add(Found(kind(d), d, p.q, (if (kind(d) == "jetload") "Jetload" else "") + " " + p.group.replace("الجودات", "").trim() + " " + p.size))
                     done = true
                 } else {
                     // re-dump so the data-rzp markers exist again after a reload

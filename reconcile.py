@@ -98,15 +98,15 @@ def sync(verbose=True):
 if SELFTEST:
     # 1. create a test doc on the primary, sync, confirm it lands on the alt
     doc = {'probe': {'stringValue': 'created by reconcile selftest'}, 'at': {'integerValue': str(int(time.time() * 1000))}}
-    s1 = call('PATCH', (B % SRC) + '/hub/zz_reconcile_probe', {'fields': doc})[0]
+    s1 = call('PATCH', (B % SRC) + '/zz_selftest/probe', {'fields': doc})[0]
     sync()
-    landed = call('GET', (B % DST) + '/hub/zz_reconcile_probe')[0] == 200
+    landed = call('GET', (B % DST) + '/zz_selftest/probe')[0] == 200
     print('SELFTEST create->alt:', s1, 'landed=', landed)
     # 2. delete it on the primary, sync, confirm it is gone from the alt
-    call('DELETE', (B % SRC) + '/hub/zz_reconcile_probe')
+    call('DELETE', (B % SRC) + '/zz_selftest/probe')
     time.sleep(2)
     sync()
-    gone = call('GET', (B % DST) + '/hub/zz_reconcile_probe')[0] == 404
+    gone = call('GET', (B % DST) + '/zz_selftest/probe')[0] == 404
     print('SELFTEST delete->alt:', 'gone=', gone)
     ok = landed and gone
     print('SELFTEST: ' + ('PASS' if ok else 'FAIL'))

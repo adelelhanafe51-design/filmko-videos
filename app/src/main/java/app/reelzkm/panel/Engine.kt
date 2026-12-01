@@ -573,6 +573,9 @@ return w;};return 'ok';}catch(e){return 'err'}})()""")
     suspend fun snapNow(): String = js(SNAPJS)
 
     /** اللقطة اللي اتاخدت في نفس لحظة لمسة «تحميل» (قبل أي سكريبت يقص أي حاجة) */
+    /** آخر اللي الهوك سجّله: مين شال/غيّر حتة كبيرة في الصفحة */
+    suspend fun hookLog(): String = js("(function(){try{return (window.__rz||[]).slice(-8).join(' \u23ce ')}catch(e){return ''}})()")
+
     suspend fun readSnap(): String = js("(function(){try{return window.__snapJ||''}catch(e){return ''}})()")
 
     /** read-only instrumentation: records who removes/replaces big chunks of the page (no blocking, no change of behaviour) */
@@ -1282,6 +1285,8 @@ return out.join('\n');})()"""
         log("📋 اتنسخ تلقائياً" + dt + ": " + u.take(90))
     }
 
+    private suspend fun bodyLen(web: Web): Int = (web.js("(function(){try{return ((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').length+''}catch(e){return '-1'}})()").toIntOrNull() ?: -1)
+
     private suspend fun isStripped(web: Web): Boolean = (web.js("(function(){try{return ((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').length+''}catch(e){return '9999'}})()").toIntOrNull() ?: 9999) < 150
 
     /** صفحة متجرّدة أو جدار: الريفرش مش بينفع (التوكن مربوط بالجلسة وبيروح /home).
@@ -1394,7 +1399,28 @@ return out.join('\n');})()"""
             val tl = System.currentTimeMillis()
             while (System.currentTimeMillis() - tl < 20_000L && (web.popupsOpened != web.popupsClosed || web.js("(function(){return document.readyState})()") != "complete")) delay(500)
             val T = System.currentTimeMillis()
-            log("صفحة المشاهدة جاهزة (readyState=complete، نوافذ الإعلان مقفولة: " + web.popupsClosed + "/" + web.popupsOpened + ") — بستنى 5ث كاملة قبل الكليك")
+            log("صفحة المشاهدة جاهزة (readyState=complete، نوافذ الإعلان مقفولة: " + web.popupsClosed + "/" + web.popupsOpened + ")")
+            log("هوك قبل أي لمس: " + web.installHook())
+            log("مراقب الجدار: " + web.installWallWatch())
+            run {
+                log("اختبار العزل: 12 ثانية من غير أي لمس خالص — بس بقرا طول الصفحة")
+                val tD = System.currentTimeMillis()
+                var prev = -1
+                while (System.currentTimeMillis() - tD < 12_000L) {
+                    val el = ((System.currentTimeMillis() - tD) / 1000).toInt()
+                    val bl = bodyLen(web)
+                    val wc = web.wallCount()
+                    if (el == 0 || el == 1 || el == 3 || el == 5 || el == 10 || (prev > 0 && bl != prev)) {
+                        log("اختبار بدون لمس +" + el + "ث: bodyLen=" + bl + " | الجدار=" + (if (wc > 0) "ظهر" else "لسه") + " | " + web.js("(function(){try{return 'hasFocus='+(document.hasFocus()?'true':'false')+' visibility='+document.visibilityState}catch(e){return '?'}})()"))
+                    }
+                    if (prev > 0 && bl != prev) {
+                        log("⚠ طول الصفحة اتغيّر من غير أي لمس (من " + prev + " لـ " + bl + ") — اللي الهوك سجّله: " + web.hookLog().take(400))
+                    }
+                    prev = bl
+                    delay(1000)
+                }
+                log("خلص اختبار العزل: bodyLen=" + bodyLen(web) + " | الجدار=" + (if (web.wallCount() > 0) "ظهر" else "لسه") + " — " + (if (bodyLen(web) < 150) "الصفحة اتجرّدت لوحدها قبل أي لمس (اللمس مش السبب)" else "الصفحة ثابتة قبل اللمس (اللمس هو السبب)"))
+            }
             val extra = (0..2500).random().toLong()
             delay(5000L + extra)
             log("هوك المراقبة (قراءة بس): " + web.installHook())

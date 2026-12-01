@@ -1,0 +1,13 @@
+name: z-endpoint-probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: public endpoints, plain GET, default client identity
+        run: |
+          for u in https://cimanow.cc/robots.txt https://cimanow.cc/sitemap.xml https://cimanow.cc/wp-sitemap.xml "https://cimanow.cc/wp-json/wp/v2/search?search=test" https://cimanow.cc/feed/; do
+            echo "EP $u -> $(curl -s -o /tmp/o -w '%{http_code} %{content_type} %{size_download}' --max-time 20 "$u") $(head -c 60 /tmp/o | tr '\n' ' ')"
+          done

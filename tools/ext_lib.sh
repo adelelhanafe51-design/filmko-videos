@@ -84,12 +84,36 @@ PY
       resp="$(curl -sf --retry 2 --retry-delay 3 -F "file=@$f" -F "public_id=$pub" -F "timestamp=$ts" -F "api_key=$ck" -F "signature=$sig" \
         "https://api.cloudinary.com/v1_1/$base/raw/upload")" || return 1
       printf '%s\n' "$(printf '%s' "$resp" | jq -r '.secure_url // empty')" ;;
-    telegram) # cred=bot_token base=chat_id ; tg://<file_id> ref, resolved to a direct bot-api file url at probe time
-      [ "$(stat -c%s "$f")" -le 52428800 ] || { echo "telegram part >50MB" >&2; return 1; }
-      resp="$(curl -sf --retry 2 --retry-delay 3 -F "chat_id=$base" -F "document=@$f" \
-        "https://api.telegram.org/bot$cred/sendDocument")" || return 1
-      fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"; [ -n "$fid" ] || return 1
-      printf '%s\n' "tg://$base/$fid" ;;
+    telegram) # cred=bot_token base=chat_id ; parts of 18 MiB + a manifest -> one ref tg://<chat>/m:<manifest_fid>
+      # The bot API serves at most 20 MB per getFile, so a whole video can never be fetched back.
+      # Every part is uploaded as its own document, hashed, and listed in a manifest that is uploaded
+      # last; the ref points at the manifest. The app reads the manifest and assembles the parts.
+      local sz tmpd part n=0 fids="" psha psz mf parts_json whole
+      sz="$(stat -c%s "$f")" || return 1
+      [ "$sz" -gt 0 ] || { echo "telegram: empty file" >&2; return 1; }
+      tmpd="$(mktemp -d)" || return 1
+      split -b 18874368 -d -a 3 "$f" "$tmpd/p." || { rm -rf "$tmpd"; echo "telegram: split failed" >&2; return 1; }
+      parts_json=""
+      for part in "$tmpd"/p.*; do
+        n=$((n + 1))
+        resp="$(curl -sf --retry 3 --retry-delay 3 -F "chat_id=$base" -F "document=@$part" \
+          "https://api.telegram.org/bot$cred/sendDocument")" || { rm -rf "$tmpd"; echo "telegram: part $n upload failed" >&2; return 1; }
+        fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"
+        [ -n "$fid" ] || { rm -rf "$tmpd"; echo "telegram: part $n has no file_id" >&2; return 1; }
+        psha="$(sha256sum "$part" | awk '{print $1}')"
+        psz="$(stat -c%s "$part")"
+        parts_json="${parts_json:+$parts_json,}{\"i\":$n,\"file_id\":\"$fid\",\"size\":$psz,\"sha256\":\"$psha\"}"
+      done
+      whole="$(sha256sum "$f" | awk '{print $1}')"
+      mf="$tmpd/$(basename "$f").tgmanifest.json"
+      printf '{"v":1,"name":"%s","size":%s,"part":18874368,"sha256":"%s","parts":[%s],"at":%s}' \
+        "$(basename "$f")" "$sz" "$whole" "$parts_json" "$(date +%s)000" > "$mf"
+      resp="$(curl -sf --retry 3 --retry-delay 3 -F "chat_id=$base" -F "document=@$mf" \
+        "https://api.telegram.org/bot$cred/sendDocument")" || { rm -rf "$tmpd"; echo "telegram: manifest upload failed" >&2; return 1; }
+      fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"
+      rm -rf "$tmpd"
+      [ -n "$fid" ] || { echo "telegram: manifest has no file_id" >&2; return 1; }
+      printf '%s\n' "tg://$base/m:$fid" ;;
     mediafire) # cred=email:app_id:api_key:password (password last, may contain colons) ; mf://<quickkey> ref, direct_download resolved at probe time
       local mf_em mf_rest mf_aid mf_key mf_pw mf_sig mf_tok mf_ukey mf_i
       mf_em="${cred%%:*}"; mf_rest="${cred#*:}"

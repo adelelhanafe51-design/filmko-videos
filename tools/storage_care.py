@@ -47,21 +47,44 @@ def provider(u):
     if "cloudinary" in h: return "cloudinary"
     return "gitlab" if "gitlab" in h else "pixeldrain" if "pixeldrain" in h else "hf" if "huggingface" in h else "other"
 
+def tg_token():
+    t = targets(DISABLED).get("telegram")
+    return t[1] if t else ""
+
+
+def tg_file_url(tok, fid):
+    j = json.load(urllib.request.urlopen(
+        "https://api.telegram.org/bot" + tok + "/getFile?file_id=" + urllib.parse.quote(fid), timeout=30))
+    return "https://api.telegram.org/file/bot" + tok + "/" + j["result"]["file_path"]
+
+
+def tg_parts(u):
+    """tg://<chat>/m:<manifest fid> -> [(url, size, sha256)] from the manifest.
+    A plain tg://<chat>/<fid> (whole file, legacy) -> [(url, None, None)].
+    [] means the ref could not be resolved."""
+    tok = tg_token()
+    if not tok:
+        return []
+    tail = u.rsplit("/", 1)[-1]
+    try:
+        if tail.startswith("m:"):
+            man = json.load(urllib.request.urlopen(tg_file_url(tok, tail[2:]), timeout=60))
+            out = []
+            for p in man.get("parts", []):
+                out.append((tg_file_url(tok, p["file_id"]), int(p.get("size") or 0), p.get("sha256")))
+            return out if out else []
+        return [(tg_file_url(tok, tail), None, None)]
+    except Exception:
+        return []
+
+
 def resolve(u):
     """Resolve indirect provider URLs to a direct-download URL before probing.
     mediafire file pages -> API normal_download link. tg://file_id -> bot-api file url."""
     if u.startswith("tg://"):
-        t = targets(DISABLED).get("telegram")
-        if not t:
-            return u
-        try:
-            fid = u.rsplit("/", 1)[-1]
-            j = json.load(urllib.request.urlopen(
-                "https://api.telegram.org/bot" + t[1] + "/getFile?file_id=" + urllib.parse.quote(fid), timeout=30))
-            fp = j["result"]["file_path"]
-            return "https://api.telegram.org/file/bot" + t[1] + "/" + fp
-        except Exception:
-            return u
+        parts = tg_parts(u)
+        # a manifest ref has no single URL; probe() and sha_of() handle it part by part
+        return parts[0][0] if len(parts) == 1 and parts[0][0] else u
     if u.startswith("mf://"):
         t = targets(DISABLED).get("mediafire")
         if not t:
@@ -86,6 +109,14 @@ def resolve(u):
     return u
 def probe(u):
     """-> (alive, size). Ranged GET of 1 KB (counts as a download for Pixeldrain's expiry timer)."""
+    if u.startswith("tg://"):
+        parts = tg_parts(u)
+        if not parts:
+            return False, 0
+        if len(parts) > 1 or (parts[0][1] or 0) > 0:
+            # every part's getFile succeeded, and the manifest carries each part's size
+            return True, sum(int(x[1] or 0) for x in parts)
+        u = parts[0][0]
     u = resolve(u)
     try:
         r = urllib.request.Request(u, headers={"Range": "bytes=0-1023", "User-Agent": "filmko-care"})
@@ -97,6 +128,25 @@ def probe(u):
     except Exception:
         return False, 0
 def sha_of(u, path):
+    if u.startswith("tg://"):
+        parts = tg_parts(u)
+        if not parts:
+            raise RuntimeError("telegram ref did not resolve")
+        if len(parts) > 1 or (parts[0][1] or 0) > 0:
+            h = hashlib.sha256(); n = 0
+            with open(path, "wb") as f:
+                for url, size, _sha in parts:
+                    r = urllib.request.Request(url, headers={"User-Agent": "filmko-care"})
+                    with urllib.request.urlopen(r, timeout=900) as x:
+                        got = 0
+                        while True:
+                            b = x.read(1 << 20)
+                            if not b: break
+                            h.update(b); f.write(b); n += len(b); got += len(b)
+                    if size and got != int(size):
+                        raise RuntimeError("telegram part short: %d of %d" % (got, int(size)))
+            return h.hexdigest(), n
+        u = parts[0][0]
     u = resolve(u)
     h = hashlib.sha256(); n = 0
     r = urllib.request.Request(u, headers={"User-Agent": "filmko-care"})

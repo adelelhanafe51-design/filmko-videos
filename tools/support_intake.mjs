@@ -248,9 +248,16 @@ if (!card) {
 
 const type = ctype === 'tv' || card.type === 'tv' ? 'series' : 'movie';
 const det = await tmdb(card.type === 'tv' ? `/tv/${tmdbId}` : `/movie/${tmdbId}`, {});
+const arDet = await tmdb(card.type === 'tv' ? `/tv/${tmdbId}` : `/movie/${tmdbId}`, { language: 'ar' }).catch(() => null);
 const rdFull = String(det.release_date || det.first_air_date || card.rd || '').slice(0, 10);
 const year = String(det.release_date || det.first_air_date || '').slice(0, 4) || card.year || '';
-const tname = det.original_language === 'ar' ? (det.original_title || det.original_name || det.title || det.name || card.title) : (det.title || det.name || card.title);
+// نفس قاعدة التطبيق: الاسم الأصلي أولًا، والعربي المتسوّق باسم إنجليزي (المعرب في TMDb ترجمة مش الاسم) يعرض الإنجليزي
+const origT = det.original_title || det.original_name || '';
+const enT = det.title || det.name || '';
+const locT = arDet ? (arDet.title || arDet.name || '') : '';
+const tname = det.original_language === 'ar'
+  ? (origT && locT && origT !== locT ? (enT || origT) : (origT || locT || enT || card.title))
+  : (origT || enT || card.title);
 
 // series: attach to an existing title with the same TMDb id (never create a duplicate)
 let titleId = '', attached = false;
@@ -258,6 +265,17 @@ if (type === 'series') {
   const all = await fs.listDocs('titles', 300).catch(() => []);
   const hit = all.find((d) => intField(d, 'tmdbId') === Number(tmdbId) && strField(d, 'type') === 'series');
   if (hit) { titleId = docId(hit); attached = true; }
+}
+// movie (وظائف التهيئة): نفس tmdbId موجود = الفيلم في المكتبة أصلًا — القرار هنا في المهام
+if (type !== 'series' && KIND === 'prep') {
+  const all = await fs.listDocs('titles', 300).catch(() => []);
+  const hit = all.find((d) => intField(d, 'tmdbId') === Number(tmdbId) && strField(d, 'type') === 'movie');
+  if (hit) {
+    console.log('jobs: movie already in library (tmdbId ' + tmdbId + ') — skipping');
+    await fs.patchDoc(`prepjobs/${MSG_ID}`, { state: sv('failed'), note: sv('موجود في المكتبة أصلًا') }, ['state', 'note']).catch(() => {});
+    await setIdle();
+    process.exit(0);
+  }
 }
 if (!titleId) titleId = newId('t');
 
@@ -290,7 +308,7 @@ if (!attached) {
   if (card.poster) tFields.poster = sv(card.poster);
   try { Object.assign(tFields, await schemaFields((path, params = {}) => tmdb(path, params), type, tmdbId)); } catch (e) { console.error('schema fields skipped:', e.message); }
   // القصة دايمًا بالعربي من TMDb (لو مفيش نص عربي بنسيبها فاضية)
-  try { const ar = await tmdb(card.type === 'tv' ? `/tv/${tmdbId}` : `/movie/${tmdbId}`, { language: 'ar' }); if (ar.overview) tFields.story = sv(ar.overview); } catch { /* optional */ }
+  try { if (arDet && arDet.overview) tFields.story = sv(arDet.overview); } catch { /* optional */ }
   try {
     const mk = (path, params = {}) => tmdb(path, params);
     const cr = await castFor(mk, fs, card.type === 'tv' ? 'tv' : 'movie', tmdbId);
@@ -306,6 +324,21 @@ if (!attached) {
 let assigned = [];
 if (type === 'series') {
   const eps = attached ? await fs.listDocs(`titles/${titleId}/episodes`, 300).catch(() => []) : [];
+  // فحص "منشور قبل كده؟" في المهام: الحلقات الموجودة فعلًا بتتخطّى، والناقص بس هو اللي يتنشر
+  if (attached && eps.length) {
+    const have = new Set();
+    for (const d of eps) { const m = docId(d).match(/^s(\d+)e(\d+)$/i); if (m) have.add((+m[1]) + ':' + (+m[2])); }
+    const before = (card.links || []).length;
+    card.links = (card.links || []).filter((l) => (l.s && l.e) ? !have.has(l.s + ':' + l.e) : true);
+    const skipped = before - card.links.length;
+    if (skipped > 0) console.log(`jobs: ${skipped} published episode(s) skipped for ${tname}`);
+    if (before > 0 && card.links.length === 0) {
+      await postMsg('assistant', { text: `«${tname}»: كل الحلقات اللي اتلقت منشورة فعلًا في المكتبة — مفيش جديد يتضاف.` });
+      if (KIND === 'prep') await fs.patchDoc(`prepjobs/${MSG_ID}`, { state: sv('queued'), note: sv('كل الحلقات اللي اتلقت منشورة فعلًا — مفيش جديد') }, ['state', 'note']).catch(() => {});
+      await setIdle();
+      process.exit(0);
+    }
+  }
   const maxBy = {};
   for (const d of eps) { const m = docId(d).match(/^s(\d+)e(\d+)$/i); if (m) maxBy[+m[1]] = Math.max(maxBy[+m[1]] || 0, +m[2]); }
   const defSeason = (card.links || []).map((l) => l.s || 0).find((x) => x) || (Object.keys(maxBy).length ? Math.max(...Object.keys(maxBy).map(Number)) : 1);

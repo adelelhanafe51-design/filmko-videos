@@ -51,13 +51,7 @@ for (const j of jobs) {
   if (!checked.length) { await note('failed', { note: sv('كل اللينكات اللي لقاها مش شغالة') }); console.log(jid, 'no live links'); continue; }
   checked.sort((a, b) => b.q - a.q);
 
-  // dedupe (movies must not duplicate an existing title) — لو المكتبة مش متاحة نؤجل الوظيفة للدورة الجاية بدل ما نعمل تكرار
-  let all;
-  try { all = await fs.listDocs('titles', 300); }
-  catch (e) { console.log(jid, 'library unreachable, retry next cycle:', String(e.message).slice(0, 80)); continue; }
-  const dup = all.find((d) => intField(d, 'tmdbId') === tmdbId && strField(d, 'type') === (ctype === 'tv' ? 'series' : 'movie'));
-  if (dup && ctype !== 'tv') { await note('failed', { note: sv('موجود في المكتبة أصلًا') }); console.log(jid, 'duplicate movie'); continue; }
-
+  // التهيئة منتج نقي: تنظّم وتسلّم بس — قرارات "موجود في المكتبة؟ يتخطّى؟ يضيف على مسلسل؟ ينشئ جديد؟" كلها في المهام (support_intake)
   let pick;
   if (ctype === 'tv') {
     // لينك واحد لكل حلقة: أعلى جودة، والترتيب مسلسل <- موسم <- حلقة
@@ -67,19 +61,7 @@ for (const j of jobs) {
       const cur = byEp.get(k);
       if (!cur || l.q > cur.q) byEp.set(k, l);
     }
-    // فحص "منشور قبل كده؟": الحلقات المنشورة فعلًا في المكتبة بتتخطّى — الحلقات متخزنة في subcollection titles/{id}/episodes بأسماء sXXeYYY
-    const have = new Set();
-    const exist = all.find((d) => intField(d, 'tmdbId') === tmdbId && strField(d, 'type') === 'series');
-    if (exist) {
-      let eps;
-      try { eps = await fs.listDocs('titles/' + docId(exist) + '/episodes', 500); }
-      catch (e) { console.log(jid, 'episodes index unreachable, retry next cycle:', String(e.message).slice(0, 80)); continue; }
-      for (const d of eps) { const m = docId(d).match(/^s(\d+)e(\d+)$/i); if (m) have.add((+m[1]) + ':' + (+m[2])); }
-    }
-    pick = [...byEp.values()].filter((l) => !have.has(l.s + ':' + l.e)).sort((a, b) => (a.s - b.s) || (a.e - b.e));
-    const skipped = byEp.size - pick.length;
-    if (skipped > 0) console.log(jid, 'already published, skipped:', skipped);
-    if (!pick.length) { await note('queued', { note: sv('كل الحلقات اللي اتلقت منشورة فعلًا — مفيش جديد') }); console.log(jid, 'nothing new to publish'); continue; }
+    pick = [...byEp.values()].sort((a, b) => (a.s - b.s) || (a.e - b.e));
   } else {
     pick = [checked[0]];
   }

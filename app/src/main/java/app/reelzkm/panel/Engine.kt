@@ -71,7 +71,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         s.databaseEnabled = true
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        s.setSupportMultipleWindows(false)
+        s.setSupportMultipleWindows(true)
         s.javaScriptCanOpenWindowsAutomatically = true
         try {
             val cm = CookieManager.getInstance()
@@ -83,6 +83,28 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             if (u.isNotBlank()) { log("رابط تحميل مباشر: " + u.take(110)); hit(u) }
         }
         w.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
+                // popup goes to a hidden throwaway WebView that never loads anything and is destroyed right away
+                return try {
+                    val tmp = WebView(ctx)
+                    tmp.settings.javaScriptEnabled = false
+                    tmp.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                            val h = try { req?.url?.host ?: "" } catch (_: Throwable) { "" }
+                            log("نافذة منبثقة اتحجبت بهدوء (من غير تحميل): " + h)
+                            return true
+                        }
+                        override fun shouldInterceptRequest(v: WebView?, req: WebResourceRequest?): WebResourceResponse? =
+                            WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                    }
+                    val t = resultMsg?.obj as? WebView.WebViewTransport
+                    t?.webView = tmp
+                    resultMsg?.sendToTarget()
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ try { tmp.stopLoading(); tmp.destroy() } catch (_: Throwable) {} }, 1500)
+                    true
+                } catch (_: Throwable) { false }
+            }
+
             override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
                 val t = (m?.message() ?: "").take(120)
                 if (t.isNotBlank() && consoleSeen < 2) { consoleSeen++; log("console: $t") }
@@ -189,7 +211,7 @@ try{var top=bd.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
  if(top&&top!==best&&!best.contains(top)&&!top.contains(best)){cov='covered by '+top.tagName+'.'+((top.className||'')+'').slice(0,30)+'#'+(top.id||'');
   try{top.style.pointerEvents='none';}catch(e){}}}catch(e){}
 if(__CLICK__){best.click();}
-return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+' || css-view '+window.innerWidth+'x'+window.innerHeight+' dpr '+window.devicePixelRatio+' @'+(r.left+r.width/2)+','+(r.top+r.height/2)+','+window.innerWidth;
+return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+' || css-view '+window.innerWidth+'x'+window.innerHeight+' dpr '+window.devicePixelRatio+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
 }catch(x){return ''}})()""".replace("__L__", arr).replace("__CLICK__", if (doClick) "true" else "false")
     }
 
@@ -213,7 +235,7 @@ try{best.scrollIntoView({block:'center'});}catch(e){}
 var r=best.getBoundingClientRect();var cov='free';
 try{var tp=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
  if(tp&&tp!==best&&!best.contains(tp)&&!tp.contains(best)){cov='covered by '+tp.tagName+'.'+((tp.className||'')+'').slice(0,30);try{tp.style.pointerEvents='none';}catch(e){}}}catch(e){}
-return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || absY '+Math.round(by)+' || '+cov+' @'+(r.left+r.width/2)+','+(r.top+r.height/2)+','+window.innerWidth;
+return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || absY '+Math.round(by)+' || '+cov+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
 }catch(x){return ''}})()"""
         return tapResult(js(tabJs))
     }
@@ -221,11 +243,11 @@ return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '
     suspend fun pillDump(): String = js("""(function(){try{var qs=['1080p','720p','480p','360p'];var els=document.querySelectorAll('a,button,div,span,li,label,p');var o=[];
 function nt(e){return ((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();}
 var heads=[];for(var h=0;h<els.length;h++){var ht=nt(els[h]);if(ht.indexOf('الجودات')===0&&ht.length<50){var hr=els[h].getBoundingClientRect();var dd=false;for(var c=0;c<els[h].children.length;c++){if(nt(els[h].children[c])===ht)dd=true;}if(!dd)heads.push([hr.top+window.pageYOffset,ht]);}}
-for(var i=0;i<els.length;i++){var e=els[i];var t=nt(e);if(!t||t.length>16)continue;var q='';for(var j=0;j<qs.length;j++){if(t.indexOf(qs[j])===0)q=qs[j];}if(!q)continue;
+for(var i=0;i<els.length;i++){var e=els[i];var t=nt(e);if(!t||t.length>40)continue;var q='';for(var j=0;j<qs.length;j++){if(t.indexOf(qs[j])===0)q=qs[j];}if(!q)continue;
  var dup=false;for(var c=0;c<e.children.length;c++){if(nt(e.children[c])===t){dup=true;break;}}if(dup)continue;
  var r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;
  var ay=r.top+window.pageYOffset;var gn='';for(var k=0;k<heads.length;k++){if(heads[k][0]<=ay)gn=heads[k][1];}
- var sz='';try{sz=nt(e.parentElement).replace(t,'').trim().slice(0,18);}catch(x){}
+ var sz=t.replace(q,'').trim().slice(0,18);if(!sz){try{sz=nt(e.parentElement).replace(t,'').trim().slice(0,18);}catch(x){}}
  var oh=(e.outerHTML||'');var ic=/rocket/i.test(oh)?'rocket':(/cloud/i.test(oh)?'cloud':'?');
  e.setAttribute('data-rzp',''+o.length);
  o.push(o.length+'|'+q+'|'+e.tagName+'|'+Math.round(r.left)+','+Math.round(ay)+','+Math.round(r.width)+'x'+Math.round(r.height)+'|'+gn+'|'+sz+'|'+ic+'|'+oh.replace(/\s+/g,' ').slice(0,170));}
@@ -235,7 +257,7 @@ return o.join('\n');}catch(x){return ''}})()""")
 try{e.scrollIntoView({block:'center'});}catch(x){}
 var r=e.getBoundingClientRect();var cov='free';
 try{var tp=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);if(tp&&tp!==e&&!e.contains(tp)&&!tp.contains(e)){cov='covered by '+tp.tagName;try{tp.style.pointerEvents='none';}catch(x){}}}catch(x){}
-return e.tagName+':'+((e.innerText||'')+'').trim().slice(0,16)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+' @'+(r.left+r.width/2)+','+(r.top+r.height/2)+','+window.innerWidth;}catch(x){return ''}})()"""))
+return e.tagName+':'+((e.innerText||'')+'').trim().slice(0,16)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);}catch(x){return ''}})()"""))
 
     /** server button inside the download section only: climb from a quality pill, exact text match */
     suspend fun tapServer(name: String): String = tapResult(js("""(function(){try{var want=${JSONObject.quote(name)}.toLowerCase();
@@ -246,7 +268,7 @@ for(var up=0;up<10&&g&&!best;up++){g=g.parentElement;if(!g)break;var ds=g.queryS
 if(!best)return '';
 try{best.scrollIntoView({block:'center'});}catch(x){}
 var r=best.getBoundingClientRect();
-return best.tagName+':'+nt(best).slice(0,20)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || href '+(best.getAttribute('href')||'-')+' @'+(r.left+r.width/2)+','+(r.top+r.height/2)+','+window.innerWidth;}catch(x){return ''}})()"""))
+return best.tagName+':'+nt(best).slice(0,20)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || href '+(best.getAttribute('href')||'-')+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);}catch(x){return ''}})()"""))
 
     private suspend fun tapResult(r: String): String {
         if (r.isBlank()) return ""
@@ -332,7 +354,7 @@ if(window.__flkOpen)return 'ok';
 window.__flkOpen=1;window.__flkOpened=[];
 var o=window.open;
 window.open=function(u,n,f){try{if(u)window.__flkOpened.push(String(u));}catch(e){}
-return null;};
+try{return o.apply(window,arguments);}catch(e){return null;}};
 return 'ok';}catch(e){return 'err'}})()"""
 
     private val GATEJS = """(function(){try{
@@ -738,6 +760,10 @@ return out.join('\n');})()"""
     /** anti-adblock message: log it and reload the same page (nothing is blocked at request level now) */
     private suspend fun checkAdblock(web: Web, log: (String) -> Unit, where: String): Boolean {
         val t = web.js("(function(){try{return (document.body.innerText||'').slice(0,4000)}catch(e){return ''}})()")
+        if (t.contains("النوافذ المنبثقة مقفولة") || t.contains("النوافذ المنبثقة")) {
+            log("⚠ ظهر جدار «النوافذ المنبثقة مقفولة» على $where — سجلته (الصفحة الحالية " + web.url().take(70) + ")")
+            return false
+        }
         if (t.contains("مانع الإعلانات") || t.contains("احذف مانع") || t.contains("مانع الاعلانات")) {
             log("⚠ رسالة مانع الإعلانات على $where — بعيد تحميل الصفحة (مفيش حجب طلبات)")
             val n = web.armNav()
@@ -794,7 +820,10 @@ return out.join('\n');})()"""
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
         step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
+        pace(log, 5, "استنى بعد فتح قسم التحميل قبل لمس الجودة")
+        checkAdblock(web, log, "قسم التحميل")
         step(log, "لمس الجودات", Unit) { pillPhase(web, log) }
+        if (pillFound.isNotEmpty()) { log("لقيت لينك من الجودات — بوقف (مفيش حاجة للسيرفرات)"); return }
         val watchUrl = web.url()
         watchU = watchUrl
         val done = HashSet<String>()
@@ -804,7 +833,7 @@ return out.join('\n');})()"""
             pace(log, 2, "السيرفر $name")
             val before = web.hitList().toSet()
             val r = step(log, "سيرفر $name", "") { web.tapServer(name) }
-            if (r.isBlank()) { log("سيرفر $name: مفيش زرار بالاسم ده"); continue }
+            if (r.isBlank()) continue
             done.add(name)
             log("سيرفر $name: لمس " + r.take(110))
             delay(3500)
@@ -877,6 +906,7 @@ return out.join('\n');})()"""
                 drain(web, log, HashMap())
                 val now = web.url()
                 log("بعد اللمس الصفحة: " + now.take(90))
+                checkAdblock(web, log, "بعد لمس الجودة")
                 val fresh = ArrayList<String>()
                 if (now.substringBefore("#") != watch.substringBefore("#")) {
                     fresh += step(log, "صفحة الجودة", emptyList<String>()) { interstitial(web, log, now, entryKind(now).ifBlank { "صفحة" }, false) }

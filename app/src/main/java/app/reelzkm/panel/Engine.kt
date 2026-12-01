@@ -600,7 +600,7 @@ return out.join('\n');})()"""
         }
         // server entry pages (jetload / vk / reva) that show a countdown then a button: wait, click the real button, read the file link
         if (pillFound.isNotEmpty()) res = pillFound.toList()
-        if (pillFound.size < 2 && res.none { it.kind == "jetload" }) {
+        if (pillFound.isEmpty() && res.none { it.kind == "jetload" }) {
             val order = LinkedHashSet<String>()
             for (u in cands.keys) order.add(srvOf[u] ?: curSrv)
             log("سيرفرات فيها روابط (بالترتيب): " + order.joinToString(" | "))
@@ -864,7 +864,7 @@ return out.join('\n');})()"""
         val watch = web.url()
         watchU = watch
         for (gi in 0 until minOf(gnames.size, 3)) {
-            if (pillFound.size >= 2) break
+            if (pillFound.isNotEmpty()) break
             var done = false
             for ((k, p) in pills.withIndex().sortedByDescending { it.value.q }) {
                 if (grp[k] != gi || done) continue

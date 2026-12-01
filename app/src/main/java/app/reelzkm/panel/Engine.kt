@@ -178,7 +178,6 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(w, true)
-            cm.setAcceptFileSchemeCookies(true)
         } catch (_: Throwable) {}
         try {
             log("إعدادات المتصفح الكامل: نوافذ متعددة ✔ — كوكيز طرف تالت ✔ — DOM storage ✔ — جافاسكريبت ✔ — ميديا من غير لمسة ✔ — زووم ✔")

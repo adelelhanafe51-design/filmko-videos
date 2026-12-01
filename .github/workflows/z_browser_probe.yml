@@ -3,13 +3,23 @@ on:
   workflow_dispatch:
 jobs:
   probe:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      SITES: https://cimanow.cc
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - run: npm i --no-save playwright@1.49.1 && npx playwright install --with-deps chromium
+      - run: npm i --no-save playwright@1.49.1
+      - run: npx playwright install chromium
       - name: read-only search probe (clean session, no evasion)
-        run: node tools/browser_probe.mjs
+        shell: bash
+        run: |
+          echo "RUNNER ${{ matrix.os }} ip=$(curl -s https://api.ipify.org)"
+          node tools/browser_probe.mjs

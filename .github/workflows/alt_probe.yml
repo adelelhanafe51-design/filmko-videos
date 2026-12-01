@@ -1,0 +1,40 @@
+name: alt_probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: probe write to filmko-alt config/app
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: |
+          node --input-type=module -e '
+          import { fsToken } from "./tools/fs.mjs";
+          const sa = JSON.parse(process.env.FIREBASE_SA);
+          console.log("sa_project:", sa.project_id);
+          const { token } = await fsToken(sa);
+          const base = "https://firestore.googleapis.com/v1/projects/filmko-alt/databases/(default)/documents/config/app";
+          const H = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+          const g = await fetch(base, { headers: H });
+          const gt = await g.text();
+          console.log("READ", g.status, gt.slice(0, 400));
+          let cur = "";
+          try { cur = JSON.parse(gt).fields.latestName.stringValue || ""; } catch {}
+          console.log("current latestName:", JSON.stringify(cur));
+          const r = await fetch(base + "?updateMask.fieldPaths=latestName", {
+            method: "PATCH", headers: H,
+            body: JSON.stringify({ fields: { latestName: { stringValue: cur } } }),
+          });
+          const t = await r.text();
+          console.log("WRITE", r.status);
+          console.log("BODY", t.slice(0, 800));
+          if (!r.ok) console.log("SA_EMAIL", sa.client_email);
+          process.exit(r.ok ? 0 : 1);
+          '

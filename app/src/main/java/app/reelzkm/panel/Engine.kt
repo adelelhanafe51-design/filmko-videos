@@ -1052,7 +1052,6 @@ return out.join('\n');})()"""
         val before = web.hitList().toSet()
         val h0 = if (doLoad) web.load(u, 2000, 30000) else web.html()
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
-        log("مراقب الكليك: " + web.installClickWatch())
         log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))
         val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
         var clicked = false
@@ -1436,7 +1435,6 @@ return out.join('\n');})()"""
             web.strictAds = true
             val tSnap = System.currentTimeMillis()
             if (tapAt == 0L) tapAt = tSnap
-            log("مراقب window.open: " + web.installOpenWatch())
             var snapRaw = ""
             val tab = step(log, "تبويب التحميل", "") {
                 if (attempt == 5) web.clickLabel(listOf("تحميل"))

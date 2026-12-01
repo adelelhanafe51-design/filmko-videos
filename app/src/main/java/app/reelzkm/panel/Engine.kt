@@ -54,6 +54,47 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     private val okHosts = mutableListOf("cimanow", "cimamix", "freex2line", "redirectingfree", "href.li", "jetload", "vk.com", "vk.ru", "vkuser", "vkvideo", "cimanowtv", "cloudflare")
     private val blockedSeen = HashSet<String>()
     @Volatile var allowNav = false
+    @Volatile var popupsOpened = 0
+    @Volatile var popupsClosed = 0
+    private val popups = ArrayList<WebView>()
+
+    /** the site's own popup: real window that loads normally (small panel at the bottom), closed after 5s */
+    private fun openPopup(resultMsg: android.os.Message?): Boolean {
+        return try {
+            val main = wv ?: return false
+            val parent = main.parent as? android.widget.FrameLayout ?: return false
+            val pw = WebView(ctx)
+            pw.settings.javaScriptEnabled = true
+            pw.settings.domStorageEnabled = true
+            pw.settings.setSupportMultipleWindows(false)
+            pw.webViewClient = object : WebViewClient() {
+                private var said = false
+                override fun onPageStarted(v: WebView?, url: String?, f: android.graphics.Bitmap?) {
+                    if (!said) { said = true; log("نافذة الإعلان اتفتحت وبتحمّل: " + (try { URL(url ?: "").host } catch (_: Throwable) { url ?: "" })) }
+                }
+                override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                    val u = req?.url?.toString() ?: ""
+                    val sch = u.substringBefore(":").lowercase()
+                    if (sch != "http" && sch != "https" && sch != "about") { log("نافذة الإعلان حاولت تفتح تطبيق/بروتوكول — منعتها: " + u.take(40)); return true }
+                    return false
+                }
+            }
+            val h = (ctx.resources.displayMetrics.density * 220).toInt()
+            parent.addView(pw, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, h, android.view.Gravity.BOTTOM))
+            synchronized(popups) { popups.add(pw) }
+            popupsOpened++
+            val t = resultMsg?.obj as? WebView.WebViewTransport
+            t?.webView = pw
+            resultMsg?.sendToTarget()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                try { (pw.parent as? android.view.ViewGroup)?.removeView(pw); pw.stopLoading(); pw.loadUrl("about:blank"); pw.destroy() } catch (_: Throwable) {}
+                synchronized(popups) { popups.remove(pw) }
+                popupsClosed++
+                log("قفلت نافذة الإعلان بعد 5 ثواني")
+            }, 5000)
+            true
+        } catch (_: Throwable) { false }
+    }
     fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
     fun isAd(h: String): Boolean = adHosts.any { h.contains(it) }
     fun isOk(h: String): Boolean = okHosts.any { h.contains(it) }
@@ -72,7 +113,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         s.databaseEnabled = true
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        s.setSupportMultipleWindows(false)
+        s.setSupportMultipleWindows(true)
         s.javaScriptCanOpenWindowsAutomatically = true
         try {
             val cm = CookieManager.getInstance()
@@ -84,6 +125,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             if (u.isNotBlank()) { log("رابط تحميل مباشر: " + u.take(110)); hit(u) }
         }
         w.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean = openPopup(resultMsg)
+
             override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
                 val t = (m?.message() ?: "").take(120)
                 if (t.isNotBlank() && consoleSeen < 2) { consoleSeen++; log("console: $t") }
@@ -356,7 +399,7 @@ if(window.__flkOpen)return 'ok';
 window.__flkOpen=1;window.__flkOpened=[];
 var o=window.open;
 window.open=function(u,n,f){try{if(u)window.__flkOpened.push(String(u));}catch(e){}
-return null;};
+try{return o.apply(window,arguments);}catch(e){return null;}};
 return 'ok';}catch(e){return 'err'}})()"""
 
     private val GATEJS = """(function(){try{
@@ -826,6 +869,22 @@ return out.join('\n');})()"""
         for (attempt in 1..3) {
             val tab = step(log, "تبويب التحميل", "") { if (attempt == 3) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
             log("الخطوة 4/6 تبويب «تحميل» محاولة $attempt: " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(150)))
+            val po0 = web.popupsOpened
+            // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL
+            val tp = System.currentTimeMillis()
+            while (System.currentTimeMillis() - tp < 14_000L && web.popupsOpened == po0) delay(500)
+            if (web.popupsOpened > po0) {
+                log("الموقع فتح " + (web.popupsOpened - po0) + " نافذة إعلان — بستنى تتقفل")
+                val tq = System.currentTimeMillis()
+                while (System.currentTimeMillis() - tq < 20_000L && web.popupsClosed < web.popupsOpened) delay(500)
+                delay(1000)
+                if (web.url().substringBefore("#") != w0.substringBefore("#")) { log("برجّع الصفحة المحفوظة (من غير رجوع): " + w0.take(80)); web.load(w0, 2500, 30000) }
+                else log("رجعت على صفحة المشاهدة المحفوظة")
+                pace(log, 5, "تبويب «تحميل» تاني بعد قفل نافذة الإعلان")
+                step(log, "تبويب التحميل", "") { web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
+                log("كليك «تحميل» تاني بعد قفل الإعلان")
+                delay(2500)
+            }
             web.allowNav = true
             var left = false
             val tw = System.currentTimeMillis()

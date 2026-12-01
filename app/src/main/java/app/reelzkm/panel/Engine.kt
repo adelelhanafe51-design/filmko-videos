@@ -39,7 +39,7 @@ for(var i=0;i<els.length;i++){var e=els[i];var cs;try{cs=window.getComputedStyle
  out.push(d);if(out.length>=3)break;}
 return out.join(' ## ');}catch(x){return ''}})()"""
 
-val AD_HOSTS = listOf("doubleclick", "googlesyndication", "googleadservices", "adservice", "popads", "popcash", "propeller", "adsterra", "exoclick", "clickadu", "adcash", "onclicka", "trafficjunky", "1xbet", "1xlite", "betwinner", "melbet", "mostbet", "pinup", "adnxs", "taboola", "outbrain", "juicyads", "hilltopads", "richads", "monetag", "admaven", "popunder", "bet365", "linebet")
+val AD_HOSTS = listOf("doubleclick", "googlesyndication", "googleadservices", "adservice", "popads", "popcash", "propeller", "adsterra", "exoclick", "clickadu", "adcash", "onclicka", "trafficjunky", "1xbet", "1xlite", "betwinner", "melbet", "mostbet", "pinup", "adnxs", "taboola", "outbrain", "juicyads", "hilltopads", "richads", "monetag", "admaven", "popunder", "bet365", "linebet", "mintegral", "xbeat", "sfile.sbs", "unity3d", "applovin", "vungle", "ironsrc", "adcolony", "chartboost", "inmobi", "pangle", "bytedance", "tiktokv", "facebook", "fbcdn", "googlevideo", "doubleverify", "moatads", "smaato", "criteo")
 
 class Found(val kind: String, val url: String, val q: Int, val server: String = "")
 
@@ -224,6 +224,21 @@ return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+
     suspend fun tapLabel(labels: List<String>): String = tapResult(js(labelJs(labels, false)))
 
     /** top tab «تحميل»: exact short text, small rect, highest on the page; real touch */
+    /** an ad video/overlay with a visible close control: tap that control (real touch) after logging what it is */
+    suspend fun tapAdClose(): String {
+        val cj = """(function(){try{var best=null;var els=document.querySelectorAll('a,button,div,span');
+for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();
+ if(!(t==='إغلاق'||t==='اغلاق'||t==='Close'||t==='close'||t==='\u00d7'||t==='x'||t==='X'||t==='\u2715'))continue;
+ var r=e.getBoundingClientRect();if(r.width<8||r.height<8||r.width>160||r.height>80)continue;
+ var host=e.parentElement,ctx='';for(var up=0;up<6&&host;up++){var v=host.querySelector('video,iframe');if(v){ctx=v.tagName+' '+((v.currentSrc||v.src||'')+'').slice(0,60);break;}host=host.parentElement;}
+ if(!ctx)continue;best=e;best.setAttribute('data-ctx',ctx);break;}
+if(!best)return '';
+try{best.scrollIntoView({block:'center'});}catch(x){}
+var r=best.getBoundingClientRect();
+return best.tagName+':'+((best.innerText||'')+'').trim()+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || free || over '+best.getAttribute('data-ctx')+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);}catch(x){return ''}})()"""
+        return tapResult(js(cj))
+    }
+
     suspend fun tapTopTab(): String {
         val tabJs = """(function(){try{window.scrollTo(0,0);var best=null,by=1e9;
 var els=document.querySelectorAll('a,button,div,span,li,p');
@@ -578,7 +593,7 @@ return out.join('\n');})()"""
         if (!site.contains("://")) site = "https://$site"
         site = site.trimEnd('/')
         try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
-        srvOf.clear(); ordOf.clear(); pillFound.clear(); curSrv = "السيرفر الأول"
+        srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; curSrv = "السيرفر الأول"
         log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
         val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
         log("الرئيسية: " + rootHtml.length + " حرف — " + web.url().take(70))
@@ -625,7 +640,8 @@ return out.join('\n');})()"""
         if (res.isEmpty()) {
             log("مفيش روابط مباشرة في الصفحة — بمشي مسار بوابة الموقع نفسه")
             step(log, "مسار البوابة", Unit) { gate(web, log, cands) }
-            res = resolve(cands.map { it.key to it.value } + web.hitList().map { it to 0 }, log)
+            res = resolve(cands.map { it.key to it.value }, log).filter { it.kind != "direct" }
+            log("بعد البوابة: مهملتش أي mp4 اتلقط من الشبكة على صفحة البوابة — بكمل للمشاهدة وتبويب التحميل")
         }
         // server entry pages (jetload / vk / reva) that show a countdown then a button: wait, click the real button, read the file link
         if (pillFound.isNotEmpty()) res = pillFound.toList()
@@ -760,7 +776,12 @@ return out.join('\n');})()"""
     }
 
     /** overlays are only neutralised right before a click (inside tapLabel), not scanned/removed globally: removal and request blocking trip the site's ad-block detector */
-    private suspend fun cleanAds(web: Web, log: (String) -> Unit) {}
+    private var adCloses = 0
+    private suspend fun cleanAds(web: Web, log: (String) -> Unit) {
+        if (adCloses >= 6) return
+        val r = try { web.tapAdClose() } catch (_: Throwable) { "" }
+        if (r.isNotBlank()) { adCloses++; log("إعلان فيديو ظاهر — ضغطت زرار الإغلاق: " + r.take(150)); delay(1500) }
+    }
 
     private suspend fun pace(log: (String) -> Unit, sec: Int, before: String) {
         log("انتظار " + sec + "ث قبل: " + before)
@@ -876,7 +897,11 @@ return out.join('\n');})()"""
         val pr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Net.probe(u) }
         val code = pr.substringBefore("|").toIntOrNull() ?: 0
         val ct = pr.split("|").getOrElse(1) { "" }.lowercase()
-        val bad = adh || (!vid && !ct.startsWith("video/")) || ct.startsWith("text/") || ct.contains("html") || ct.contains("json") || code == 404 || code == 410
+        val total = Regex("/(\\d+)").find(pr.split("|").getOrElse(2) { "" })?.groupValues?.get(1)?.toLongOrNull()
+            ?: pr.split("|").getOrElse(2) { "" }.trim().toLongOrNull()
+        val small = total != null && total > 2 && total < 20_000_000L && kind(u) == "direct"
+        if (total != null) log("حجم الملف: " + (total / 1_000_000) + " MB")
+        val bad = adh || small || (!vid && !ct.startsWith("video/")) || ct.startsWith("text/") || ct.contains("html") || ct.contains("json") || code == 404 || code == 410
         log("فحص الرابط: host=" + host + " | مسار " + (if (vid) "ملف فيديو" else "مش ملف فيديو") + " | رد=" + (if (pr.isBlank()) "ما اتفحصش" else pr.take(80)) + " ⇒ " + (if (bad) "مرفوض" else if (code in 200..206) "سليم" else "مقبول (السيرفر ما سمحش بالفحص)"))
         return !bad
     }
@@ -989,7 +1014,6 @@ return out.join('\n');})()"""
                 redClicked = true
                 break
             }
-            if (web.hitList().any { Hunt.kind(it).isNotEmpty() }) break
             if (sec % 5L == 0L) log("انتظار صفحة البوابة +" + sec + "ث — " + web.url().take(60) + " — " + (if (web.js(HUMANJS) == "1") "تحقق/عدّاد ظاهر — " else "") + web.js(TXTJS).take(70))
             delay(1000)
         }
@@ -1009,7 +1033,6 @@ return out.join('\n');})()"""
         var pillsDone = false
         var lastDirect = ""
         while (System.currentTimeMillis() < deadline) {
-            if (web.hitList().any { Hunt.kind(it).isNotEmpty() }) { log("اتمسك لينك مباشر من الشبكة"); return }
             val cur = web.url()
             if (cur != lastUrl) {
                 lastUrl = cur

@@ -13,7 +13,18 @@ const names = Object.keys(m);
 console.log(`doc ${path} | sealed: ${!!doc.fields?._c} | plain fields left: ${plainFields.join(',') || 'none'}`);
 console.log('opened: ' + names.map((k) => `${k}(${String(m[k] ?? '').length})`).join(' '));
 
-let ok = true;
+// key parity: a doc the APP sealed must open with this SEAL_KEY, else the two keys differ
+let parity = 'skip';
+try {
+  const sp = await fs.getDoc('config/support');
+  if (sp?.fields?._c) {
+    const opened = secretMap('support', sp, process.env.SEAL_KEY);
+    parity = Object.keys(opened).length ? 'PASS' : 'FAIL';
+  }
+} catch { parity = 'skip'; }
+console.log('app-key parity (config/support): ' + parity);
+
+let ok = parity !== 'FAIL';
 if (path === 'secrets/tmdb') {
   const key = m.key || m.api_key || m.v3 || '';
   if (!key) { console.log('TMDb: FAIL (no key)'); process.exit(1); }
@@ -23,7 +34,7 @@ if (path === 'secrets/tmdb') {
   const j = r.ok ? await r.json() : null;
   const n = j?.results?.length ?? 0;
   console.log(`TMDb live call: HTTP ${r.status} | results ${n}`);
-  ok = r.status === 200 && n > 0;
+  ok = ok && r.status === 200 && n > 0;
 }
 console.log('SECRET-CHECK: ' + (ok ? 'PASS' : 'FAIL'));
 process.exit(ok ? 0 : 1);

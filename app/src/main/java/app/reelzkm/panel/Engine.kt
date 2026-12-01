@@ -479,6 +479,23 @@ return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '
         return tapResult(js(tabJs.replace("__SNAP__", SNAPJS)))
     }
 
+    /** أول خانة فوق في الصفحة اللي شكلها جودة/تحميل — بلمسة حقيقية */
+    suspend fun tapTopCell(): String {
+        val j = """(function(){try{var best=null,bt=1e9;
+var els=document.querySelectorAll('a,button,li,div,span,td,tr');
+for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||'')+'').replace(/\\s+/g,' ').trim();
+ var h=(e.getAttribute&&(e.getAttribute('href')||''))||'';var s=(t+' '+h).toLowerCase();
+ if(!/1080|720|480|360|download|تحميل|mp4/.test(s))continue;
+ var r=e.getBoundingClientRect();if(r.width<40||r.height<16)continue;
+ var top=r.top+window.pageYOffset;if(top<bt-1){bt=top;best=e;}}
+if(!best)return '';
+try{best.scrollIntoView({block:'center'});}catch(e){}
+var r=best.getBoundingClientRect();
+return best.tagName+'.'+((typeof best.className==='string'?best.className:'')+'').slice(0,25)+' || "'+((best.innerText||'')+'').replace(/\\s+/g,' ').trim().slice(0,40)+'" || absY '+Math.round(bt)+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
+}catch(x){return ''}})()"""
+        return tapResult(js(j))
+    }
+
     /** كل لينك ميديا مباشر في الصفحة نفسها: من الـ html، من السكريبتات، ومن أي أتريبيوت (data-* / onclick) */
     suspend fun mediaDump(): String = js(MEDIAJS)
 
@@ -990,6 +1007,19 @@ return out.join('\n');})()"""
         run {
             val d = bestFromPage(web, log, ek)
             if (d.isNotBlank()) { found.add(d); log("✓ لينك من مصدر الصفحة من غير كليك (" + ek + "): " + d.take(100)) }
+        }
+        if (u.contains("jetload") || web.url().contains("jetload")) {
+            val d0 = bestFromPage(web, log, "jetload أول ما الصفحة فتحت")
+            if (d0.isNotBlank()) { found.add(d0); log("✓ لينك jetload من مصدر الصفحة من غير كليك: " + d0.take(100)); return found.toList() }
+            val c1 = web.tapTopCell()
+            log("لمسة طبيعية على أول خانة فوق في jetload: " + (if (c1.isBlank()) "مفيش خانة شكلها جودة/تحميل" else c1.take(170)))
+            log("بفضل جوه الصفحة 12 ثانية زي مستخدم طبيعي (مش بخرج ولا بعمل حاجة)")
+            for (i in 1..12) { delay(1000); if (i % 4 == 0) log("  +" + i + "ث جوه jetload — " + web.js(TXTJS).take(70)) }
+            val c2 = web.tapTopCell()
+            log("لمسة تانية جوه jetload بعد 12ث: " + (if (c2.isBlank()) "مفيش" else c2.take(150)))
+            delay(3000)
+            val d1 = bestFromPage(web, log, "jetload بعد اللمستين")
+            if (d1.isNotBlank()) { found.add(d1); log("✓ لينك jetload بعد اللمستين: " + d1.take(100)); return found.toList() }
         }
         log("مراقب الكليك: " + web.installClickWatch())
         log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))

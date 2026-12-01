@@ -1,11 +1,11 @@
 // tools/actors_sync.mjs [titleId] - for every title with a tmdbId (or one title): write actors/* and set Arabic cast + castIds on the title.
-import { fsToken, fsClient, strField, intField } from './fs.mjs';
+import { fsToken, fsClient, strField, intField, secretMap } from './fs.mjs';
 import { makeTmdb, castFor, arr } from './actors.mjs';
 import { sv, iv } from './fs.mjs';
 const { token, project } = await fsToken(process.env.FIREBASE_SA);
 const fs = fsClient(token, project);
-const kd = await fs.getDoc('secrets/tmdb');
-const tmdb = makeTmdb(strField(kd, 'key') || strField(kd, 'api_key') || strField(kd, 'v3'));
+const kd = secretMap('secrets/tmdb', await fs.getDoc('secrets/tmdb'), process.env.SEAL_KEY);
+const tmdb = makeTmdb(kd.key || kd.api_key || kd.v3);
 const only = process.argv[2] || '';
 const titles = (await fs.listDocs('titles', 300)).filter((d) => !only || d.name.endsWith('/' + only));
 const fb = [];

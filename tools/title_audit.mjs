@@ -1,13 +1,13 @@
 // tools/title_audit.mjs - post-publish self-check. Every title must have the full schema, sit in a valid home section,
 // and must not carry stale GitHub-release mirror urls. Auto-fixes what TMDb can derive; alerts (config/alerts) for the rest.
-import { fsToken, fsClient, strField, intField, sv, sealDec } from './fs.mjs';
+import { fsToken, fsClient, strField, intField, sv, sealDec, secretMap } from './fs.mjs';
 import { makeTmdb, castFor, arr } from './actors.mjs';
 import { iv } from './fs.mjs';
 import { schemaFields, missingTitleFields } from './schema.mjs';
 const { token, project } = await fsToken(process.env.FIREBASE_SA);
 const fs = fsClient(token, project);
-const kd = await fs.getDoc('secrets/tmdb');
-const tmdb = makeTmdb(strField(kd, 'key') || strField(kd, 'api_key') || strField(kd, 'v3'));
+const kd = secretMap('secrets/tmdb', await fs.getDoc('secrets/tmdb'), process.env.SEAL_KEY);
+const tmdb = makeTmdb(kd.key || kd.api_key || kd.v3);
 const alerts = []; let fixed = 0;
 const titles = await fs.listDocs('titles', 300);
 for (const d of titles) {

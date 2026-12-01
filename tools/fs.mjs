@@ -68,6 +68,19 @@ export const sv = (s) => ({ stringValue: String(s) });
 export const iv = (n) => ({ integerValue: String(n) });
 export const bv = (b) => ({ booleanValue: !!b });
 export const tv = (d) => ({ timestampValue: new Date(d).toISOString() });
+// A secret doc may hold plain fields (legacy) or one sealed "_c" blob. Readers accept both,
+// so sealing a secret never breaks a running pipeline.
+export function secretMap(docId, doc, keyB64) {
+  const plain = {};
+  for (const [k, v] of Object.entries(doc?.fields || {})) {
+    if (k === '_c') continue;
+    plain[k] = v.stringValue ?? v.integerValue ?? v.booleanValue ?? null;
+  }
+  const sealed = doc?.fields?._c?.stringValue;
+  if (!sealed || !keyB64) return plain;
+  try { return { ...plain, ...sealDec(keyB64, docId, sealed) }; } catch { return plain; }
+}
+
 export const strField = (doc, name) => doc?.fields?.[name]?.stringValue ?? null;
 export const intField = (doc, name) => {
   const v = doc?.fields?.[name]?.integerValue;

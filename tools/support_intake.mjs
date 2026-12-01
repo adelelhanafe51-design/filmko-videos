@@ -4,7 +4,7 @@
 import { writeSync } from 'node:fs';
 import { castFor, arr } from './actors.mjs';
 import { schemaFields, assertTitleComplete } from './schema.mjs';
-import { fsToken, fsClient, sealEnc, sealDec, sv, iv, strField, intField } from './fs.mjs';
+import { fsToken, fsClient, sealEnc, sealDec, secretMap, sv, iv, strField, intField } from './fs.mjs';
 
 const KIND = process.argv[2];
 const MSG_ID = process.argv[3];
@@ -66,8 +66,8 @@ if (KIND === 'status') {
 }
 
 // ---- TMDb (key from Firestore secrets/tmdb; plain REST, no AI) ----
-const tmdbDoc = await fs.getDoc('secrets/tmdb');
-const TMDB = strField(tmdbDoc, 'key') || strField(tmdbDoc, 'api_key') || strField(tmdbDoc, 'v3');
+const kdTmdb = secretMap('secrets/tmdb', await fs.getDoc('secrets/tmdb'), SEAL);
+const TMDB = kdTmdb.key || kdTmdb.api_key || kdTmdb.v3;
 if (!TMDB) { console.error('secrets/tmdb has no key field'); process.exit(1); }
 async function tmdb(path, params) {
   const u = new URL(`https://api.themoviedb.org/3${path}`);

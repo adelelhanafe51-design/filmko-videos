@@ -13,11 +13,22 @@ const docId = (d) => d.name.split('/').pop();
 const newId = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 // a link counts as alive only if it actually answers (range request, 2xx/206/3xx)
+// فحص "الملف بيظهر فعلًا" (طلب 6:10): مش كفاية status — لازم المحتوى يكون فيديو/ملف حقيقي مش صفحة HTML
+// ولا ملف مزيف صغير. لو الفحص فشل السيرفر يتخطى للتالي في السلسلة (jetload <- vk <- reva).
 async function alive(u) {
   for (const method of ['GET']) {
     try {
-      const r = await fetch(u, { method, headers: { Range: 'bytes=0-1', 'User-Agent': 'Mozilla/5.0' }, redirect: 'follow', signal: AbortSignal.timeout(12000) });
-      if (r.status < 400) { try { await r.body?.cancel(); } catch {} return true; }
+      const r = await fetch(u, { method, headers: { Range: 'bytes=0-1', 'User-Agent': 'Mozilla/5.0', Referer: 'https://cimanow.cc/' }, redirect: 'follow', signal: AbortSignal.timeout(12000) });
+      if (r.status >= 400) continue;
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+      const cr = r.headers.get('content-range') || '';
+      const total = cr.includes('/') ? Number(cr.split('/').pop()) : Number(r.headers.get('content-length') || 0);
+      try { await r.body?.cancel(); } catch {}
+      if (ct.includes('text/html')) { console.log('probe reject (html page, not a file)', u.slice(0, 90)); continue; }
+      // ملف الفيديو الحقيقي بيبقى بمئات الميجا على الأقل؛ أصغر من 10 ميجا = مزيف/صفحة خطأ
+      if (total && total < 10 * 1024 * 1024) { console.log('probe reject (decoy size ' + total + ')', u.slice(0, 90)); continue; }
+      if (!(ct.includes('video') || ct.includes('octet-stream') || ct.includes('mp4') || !ct)) { console.log('probe reject (ct ' + ct.slice(0, 40) + ')', u.slice(0, 90)); continue; }
+      return true;
     } catch (e) { console.log('probe err', String(e.message).slice(0, 60), u.slice(0, 90)); }
   }
   return false;

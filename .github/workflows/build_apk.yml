@@ -5,7 +5,7 @@ on:
       source_ref:
         description: "filmko-source branch/ref to build"
         required: true
-        default: "release-2.8.14"
+        default: "release-2.8.15"
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -79,7 +79,7 @@ jobs:
             src/app/build/outputs/apk/release/app-release.apk \
             "$SEAL" \
             dbeafa1571942c90f19e1287349cb3abaf67ff7875fd5275ed76469f75d293c5 \
-            2.8.14
+            2.8.15
       - uses: actions/upload-artifact@v4
         with:
           name: filmko-apk

@@ -56,6 +56,9 @@ for (const j of jobs) {
     if (!srv) srv = /jetload/i.test(u) ? 'jetload' : /vk\.(ru|com)|vkuser/i.test(u) ? 'vk' : /reva\./i.test(u) ? 'reva' : 'other';
     return { u, q: intField({ fields: f }, 'q') || 0, s: intField({ fields: f }, 's') || 0, e: intField({ fields: f }, 'e') || 0, n: '', srv };
   });
+  // تكميل المواسم (6:12): وظيفة الموسم بتحمل رقم الموسم — أي لينك جاي من غير موسم ياخد موسم الوظيفة
+  const jobSeason = intField(j, 'season') || 0;
+  if (jobSeason) for (const l of links) if (!l.s) l.s = jobSeason;
   const note = (st, extra = {}) => fs.patchDoc(`prepjobs/${jid}`, { state: sv(st), ...extra }, ['state', ...Object.keys(extra)]);
 
   if (!tmdbId) { await note('failed', { note: sv('مفيش تعريف TMDb — اكتب الاسم تاني من القسم') }); continue; }

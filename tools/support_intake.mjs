@@ -393,6 +393,49 @@ for (const it of (process.env.NO_FETCH ? [] : items)) {
   });
   console.log(`dispatch fetch ${it.id}: ${r.status}`);
 }
+// تكميل المواسم (قرار المستخدم 5:58 + 6:11): بعد ما الموسم الحالي يتفتح، أي موسم في TMDb لسه
+// مالوش حلقات في المكتبة بيتفتح له prepjob مستقل — بالترتيب (2 ثم 3 ثم ...) وبلا سقف. فحص المنشور
+// قبل الإنشاء: الموسم اللي حلقاته موجودة يتخطى، والـprepjob المفتوح لنفس الموسم مش بيتكرر.
+let seasonOpened = 0;
+if (type === 'series') {
+  try {
+    const seasons = (det.seasons || [])
+      .filter((x) => Number(x.season_number) > 0 && Number(x.episode_count) > 0)
+      .sort((a, b) => Number(a.season_number) - Number(b.season_number));
+    const have = new Set(assigned.map((l) => l.s));
+    const existingEp = await fs.listDocs(`titles/${titleId}/episodes`, 300).catch(() => []);
+    for (const e of existingEp) { const sn = intField(e, 'season'); if (sn) have.add(sn); }
+    const pjs = await fs.listDocs('prepjobs', 100).catch(() => []);
+    const opened = new Set(pjs.map((d) => strField(d, 'seasonKey')).filter(Boolean));
+    // الموقع من إعدادات hub/prep_sites (قابل للتعديل من الفايرستور، مش مكتوب في الكود)
+    let site = 'https://cimanow.cc';
+    try {
+      const ps = await fs.getDoc('hub/prep_sites');
+      const vals = ps?.fields?.sites?.arrayValue?.values || [];
+      for (const v of vals) {
+        const f = v.mapValue?.fields || {};
+        const u = f.u?.stringValue || f.url?.stringValue || '';
+        if (u) { site = u.replace(/\/$/, ''); break; }
+      }
+    } catch { /* default site */ }
+    for (const sn of seasons) {
+      const n = Number(sn.season_number);
+      if (have.has(n)) continue;
+      const key = `${tmdbId}|${n}`;
+      if (opened.has(key)) continue;
+      const id = `auto-s${String(n).padStart(2, '0')}-${tmdbId}`;
+      await fs.patchDoc(`prepjobs/${id}`, {
+        state: sv('searching'), name: sv(tname), title: sv(tname), tmdbId: iv(Number(tmdbId)),
+        type: sv('series'), season: iv(n), seasonKey: sv(key), createdAt: iv(Date.now()),
+        query: sv(`${tname} الموسم ${n}`), needsBrowser: sv(site),
+        note: sv(`تكميل تلقائي — الموسم ${n} (${sn.episode_count} حلقة في TMDb)`),
+      }, ['state', 'name', 'title', 'tmdbId', 'type', 'season', 'seasonKey', 'createdAt', 'query', 'needsBrowser', 'note']);
+      seasonOpened++;
+      say(`season completion: opened prepjob ${id} (season ${n}, ${sn.episode_count} eps)`);
+    }
+  } catch (e) { console.log('season completion skipped:', String(e.message).slice(0, 120)); }
+}
+
 const sum = (() => { if (type !== 'series' || !assigned.length) return ''; const by = {}; for (const l of assigned) (by[l.s] = by[l.s] || []).push(l.e); return Object.entries(by).map(([k, v]) => `موسم ${k}: حلقة ${Math.min(...v)}${v.length > 1 ? ' إلى ' + Math.max(...v) : ''}`).join('، '); })();
 await postMsg('assistant', { text: type === 'series' ? `فهمت: «${tname}» ${attached ? '(ضفتها على المسلسل الموجود)' : '(مسلسل جديد)'} - ${sum} (${items.length} حلقة). هجهزهم واحد واحد. لو الأرقام غلط ابعتلي S01E05 جنب كل لينك.` : 'اتسجّل في المهام وهجهزه.' });
 await setIdle();

@@ -22,6 +22,7 @@ if (!job) process.exit(0);
 const items = (job.fields?.items?.arrayValue?.values || []).map((v) => strField({ fields: v.mapValue.fields }, 'id'));
 
 const newId = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const docId = (d) => String(d.name || '').split('/').pop();
 async function postChat(text) {
   const id = newId('m');
   await fs.createDoc('adminsupport/main/msgs', id, {
@@ -31,9 +32,25 @@ async function postChat(text) {
 }
 
 if (state === 'failed') {
-  await fs.patchDoc(`pqueue/${jobId}`, { state: sv('failed') }, ['state']).catch(() => {});
-  await postChat(`وقفت: ${reasonAr}`);
-  console.log(`job ${jobId} failed (${reasonAr})`);
+  // قرار المستخدم: حلقة فشلت بعد المحاولات تفضل معلقة هي بس مع السبب في سجل الوظيفة/التهيئة،
+  // والباقي يكمل ويتنشر. ممنوع فشل صامت وممنوع تعطيل الوظيفة كلها بسبب حلقة واحدة.
+  const logId = newId('l');
+  await fs.createDoc(`pqueue/${jobId}/log`, logId, { item: sv(itemId), reason: sv(reasonAr), at: iv(Date.now()) }).catch(() => {});
+  const pjs = await fs.listDocs('prepjobs', 100).catch(() => []);
+  const pj = pjs.find((d) => strField(d, 'jobId') === jobId);
+  if (pj) {
+    const prev = strField(pj, 'log') || '';
+    const line = `حلقة ${itemId}: ${reasonAr}`;
+    await fs.patchDoc(`prepjobs/${docId(pj)}`, { log: sv((prev ? prev + ' | ' : '') + line) }, ['log']).catch(() => {});
+  }
+  const states = await Promise.all(items.map((i) => fs.getDoc(`pjstatus/${i}`).catch(() => null)));
+  const okN = states.filter((x) => x && strField(x, 'stage') === 'done' && strField(x, 'state') === 'ok').length;
+  const failedN = states.filter((x) => x && strField(x, 'state') === 'failed').length;
+  const stillPending = states.filter((x) => x && strField(x, 'state') !== 'failed' && !(strField(x, 'stage') === 'done' && strField(x, 'state') === 'ok')).length;
+  const next = stillPending ? 'running' : (okN ? 'done' : 'failed');
+  await fs.patchDoc(`pqueue/${jobId}`, { state: sv(next), failedCount: iv(failedN) }, ['state', 'failedCount']).catch(() => {});
+  await postChat(`حلقة واقفة: ${reasonAr} — باقي الحلقات مكملة (${okN} خلصوا، ${failedN} واقفين).`);
+  console.log(`job ${jobId}: item ${itemId} failed (${reasonAr}); job state -> ${next}`);
   process.exit(0);
 }
 if (stage === 'done' && state === 'ok') {

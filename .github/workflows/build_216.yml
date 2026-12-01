@@ -1,0 +1,49 @@
+name: build-216
+on:
+  push:
+    branches: [build-216]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: checkout source
+        uses: actions/checkout@v5
+        with:
+          repository: adelelhanafe51-design/filmko-source
+          ref: prep-panel-2.8.15
+          token: ${{ secrets.SOURCE_PAT }}
+          path: src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: keystore + seal key files
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+          SEAL: ${{ secrets.SEAL_KEY }}
+        run: |
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/rel.jks"
+          printf '%s' "$SEAL" > "$RUNNER_TEMP/seal.key"
+      - name: build release
+        working-directory: src
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/rel.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SEAL_KEY_FILE: ${{ runner.temp }}/seal.key
+        run: gradle :app:assembleRelease -Pkotlin.compiler.execution.strategy=in-process --no-daemon
+      - name: version stamp
+        run: |
+          grep -n "versionCode\|versionName" src/app/build.gradle.kts | head -3
+          ls -la src/app/build/outputs/apk/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: filmko-216
+          path: src/app/build/outputs/apk/release/app-release.apk
+          retention-days: 3

@@ -1,0 +1,77 @@
+name: inspect-db
+on:
+  workflow_dispatch:
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: dump
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request, urllib.parse
+          import jwt
+          sa=json.loads(os.environ['FIREBASE_SA']); now=int(time.time())
+          claim={'iss':sa['client_email'],'scope':'https://www.googleapis.com/auth/datastore',
+                 'aud':'https://oauth2.googleapis.com/token','iat':now,'exp':now+3600}
+          tok=json.load(urllib.request.urlopen(urllib.request.Request('https://oauth2.googleapis.com/token',
+              data=urllib.parse.urlencode({'grant_type':'urn:ietf:params:oauth:grant-type:jwt-bearer',
+              'assertion':jwt.encode(claim,sa['private_key'],algorithm='RS256')}).encode()),timeout=30))['access_token']
+          P=sa['project_id']; BASE=f"https://firestore.googleapis.com/v1/projects/{P}/databases/(default)/documents"
+          H={'Authorization':'Bearer '+tok,'Content-Type':'application/json'}
+          def call(url,data=None):
+              req=urllib.request.Request(url,data=json.dumps(data).encode() if data is not None else None,headers=H)
+              return json.load(urllib.request.urlopen(req,timeout=40))
+          def val(v):
+              if 'stringValue' in v:
+                  s=v['stringValue']; return s[:60]+('...' if len(s)>60 else '')
+              for k in ('integerValue','doubleValue','booleanValue'):
+                  if k in v: return v[k]
+              if 'timestampValue' in v: return v['timestampValue']
+              if 'nullValue' in v: return None
+              if 'arrayValue' in v: return "[array %d]"%len(v['arrayValue'].get('values',[]))
+              if 'mapValue' in v: return "{map %d}"%len(v['mapValue'].get('fields',{}))
+              if 'referenceValue' in v: return 'ref:'+v['referenceValue'].split('/documents/')[-1]
+              return list(v.keys())[0]
+          def fields(d):
+              return {k:val(v) for k,v in (d.get('fields') or {}).items()}
+          out={'project':P,'at':time.strftime('%Y-%m-%dT%H:%M:%S'),'collections':[]}
+          ids=call(BASE+':listCollectionIds',{'pageSize':200}).get('collectionIds',[])
+          for cid in ids:
+              cnt=0; docs=[]; page=None
+              while True:
+                  u=f"{BASE}/{urllib.parse.quote(cid)}?pageSize=300"+(f"&pageToken={urllib.parse.quote(page)}" if page else '')
+                  try: j=call(u)
+                  except Exception as e:
+                      out['collections'].append({'id':cid,'error':str(e)[:80]}); break
+                  ds=j.get('documents',[]); cnt+=len(ds); docs+=ds
+                  page=j.get('nextPageToken')
+                  if not page or len(docs)>=900: break
+              ent={'id':cid,'count':cnt,'capped':len(docs)>=900,'sample':[fields(d) for d in docs[:3]]}
+              subs=[]
+              for d in docs[:1]:
+                  try:
+                      sid=call(d['name']+':listCollectionIds',{'pageSize':50}).get('collectionIds',[])
+                      for s in sid[:6]:
+                          for x in call(f"{d['name']}/{urllib.parse.quote(s)}?pageSize=3").get('documents',[])[:2]:
+                              subs.append({'sub':s,'sample':fields(x)})
+                  except Exception: pass
+              ent['subcollections']=subs
+              out['collections'].append(ent)
+          open('dump.json','w').write(json.dumps(out,ensure_ascii=False,indent=1))
+          print('collections',len(ids))
+          for e in out['collections']:
+              print(e['id'], e.get('count'), 'subs', len(e.get('subcollections',[])))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: db-dump
+          path: dump.json
+          retention-days: 2

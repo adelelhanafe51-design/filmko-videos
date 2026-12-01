@@ -228,7 +228,7 @@ return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+
     suspend fun tapAdClose(): String {
         val cj = """(function(){try{var best=null;var els=document.querySelectorAll('a,button,div,span');
 for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();
- if(!(t==='إغلاق'||t==='اغلاق'||t==='Close'||t==='close'||t==='\u00d7'||t==='x'||t==='X'||t==='\u2715'))continue;
+ var al=((e.getAttribute('aria-label')||'')+' '+(e.getAttribute('title')||'')+' '+(typeof e.className==='string'?e.className:'')).toLowerCase();var hasc=(al.indexOf('close')>=0||al.indexOf('إغلاق')>=0);var isc=(t==='إغلاق'||t==='اغلاق'||t==='Close'||t==='close'||t==='\u00d7'||t==='x'||t==='X'||t==='\u2715'||t==='\u2716'||t==='\u2a2f'||(t.length<3&&hasc));if(!isc)continue;
  var r=e.getBoundingClientRect();if(r.width<8||r.height<8||r.width>160||r.height>80)continue;
  var host=e.parentElement,ctx='';for(var up=0;up<6&&host;up++){var v=host.querySelector('video,iframe');if(v){ctx=v.tagName+' '+((v.currentSrc||v.src||'')+'').slice(0,60);break;}host=host.parentElement;}
  if(!ctx)continue;best=e;best.setAttribute('data-ctx',ctx);break;}

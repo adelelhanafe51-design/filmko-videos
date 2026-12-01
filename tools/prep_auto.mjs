@@ -44,9 +44,11 @@ for (const j of jobs) {
   // compare + verify: keep only links that answer, best quality first.
   // dv=true means the DEVICE already verified them (signed CDN tokens are IP-bound to the device,
   // so a server-side probe would 403 them even when they play) -> trust the device check.
-  const devVerified = j.fields?.dv?.booleanValue === true;
+  // dv=true: الجهاز نفسه فحص. vb=true: اتفحصت بمتصفح حقيقي من الريلي (طلب Range بالـReferer + مطابقة الحجم) —
+  // لينكات زي reva بترجع ملف مزيف صغير بدون Referer فالفحص السيرفري العادي بيعمل false-pass، وجetload بيعمل 403 للسيرفرات
+  const devVerified = j.fields?.dv?.booleanValue === true || j.fields?.vb?.booleanValue === true;
   const checked = [];
-  if (devVerified) { checked.push(...links.slice(0, 40)); console.log(jid, 'device-verified links: skip server probe'); }
+  if (devVerified) { checked.push(...links.slice(0, 40)); console.log(jid, 'device/browser-verified links: skip server probe'); }
   else { for (const l of links.slice(0, 40)) if (await alive(l.u)) checked.push(l); }
   if (!checked.length) { await note('failed', { note: sv('كل اللينكات اللي لقاها مش شغالة') }); console.log(jid, 'no live links'); continue; }
   checked.sort((a, b) => b.q - a.q);

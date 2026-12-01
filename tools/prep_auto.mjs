@@ -65,14 +65,12 @@ for (const j of jobs) {
       const cur = byEp.get(k);
       if (!cur || l.q > cur.q) byEp.set(k, l);
     }
-    // فحص "منشور قبل كده؟": الحلقات المنشورة فعلًا في المكتبة بتتخطّى
+    // فحص "منشور قبل كده؟": الحلقات المنشورة فعلًا في المكتبة بتتخطّى — الحلقات متخزنة في subcollection titles/{id}/episodes بأسماء sXXeYYY
     const have = new Set();
-    for (const d of all) {
-      if (intField(d, 'tmdbId') !== tmdbId) continue;
-      for (const v of (d.fields?.links?.arrayValue?.values || [])) {
-        const f = v.mapValue.fields;
-        have.add(intField({ fields: f }, 's') + ':' + intField({ fields: f }, 'e'));
-      }
+    const exist = all.find((d) => intField(d, 'tmdbId') === tmdbId && strField(d, 'type') === 'series');
+    if (exist) {
+      const eps = await fs.listDocs('titles/' + docId(exist) + '/episodes', 500).catch(() => []);
+      for (const d of eps) { const m = docId(d).match(/^s(\d+)e(\d+)$/i); if (m) have.add((+m[1]) + ':' + (+m[2])); }
     }
     pick = [...byEp.values()].filter((l) => !have.has(l.s + ':' + l.e)).sort((a, b) => (a.s - b.s) || (a.e - b.e));
     const skipped = byEp.size - pick.length;

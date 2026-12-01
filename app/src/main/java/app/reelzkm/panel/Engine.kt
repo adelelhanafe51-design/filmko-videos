@@ -817,18 +817,20 @@ return out.join('\n');})()"""
     private suspend fun afterRed(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
         log("الخطوة 4/6: صفحة المشاهدة " + web.url().take(90))
         checkAdblock(web, log, "صفحة المشاهدة")
-        pace(log, 3, "كليك تبويب «تحميل» (بسرعة بيطلع مانع الإعلانات)")
+        pace(log, 5, "كليك تبويب «تحميل» (بسرعة بيطلع جدار الإعلانات)")
         var opened = false
         for (attempt in 1..3) {
             val tab = step(log, "تبويب التحميل", "") { if (attempt == 3) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
             log("الخطوة 4/6 تبويب «تحميل» محاولة $attempt: " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(150)))
             delay(2500)
-            if (checkAdblock(web, log, "بعد تبويب التحميل")) { delay(2000); continue }
+            if (checkAdblock(web, log, "بعد تبويب التحميل")) { delay(5000); continue }
+            if (wall) { log("وقفت: الجدار ظهر بعد تبويب التحميل"); return }
             val pd = web.pillDump()
             opened = pd.isNotBlank()
             log("تأكيد فتح قسم التحميل: " + (if (opened) "اتفتح (" + pd.split("\n").size + " زرار جودة)" else "لسه مفتحش"))
             if (opened) break
-            delay(2000)
+            log("القسم لسه مفتحش — بستنى 5ث وبحاول تاني")
+            delay(5000)
         }
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))

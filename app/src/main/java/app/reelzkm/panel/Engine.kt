@@ -59,6 +59,13 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     private val popups = ArrayList<WebView>()
 
     /** the site's own popup: real window that loads normally (small panel at the bottom), closed after 5s */
+    /** end of run: close every ad window the site opened */
+    fun closeAllPopups() {
+        val l = synchronized(popups) { popups.toList().also { popups.clear() } }
+        for (pw in l) { try { (pw.parent as? android.view.ViewGroup)?.removeView(pw); pw.stopLoading(); pw.loadUrl("about:blank"); pw.destroy() } catch (_: Throwable) {} }
+        if (l.isNotEmpty()) log("قفلت " + l.size + " نافذة إعلان في آخر العملية")
+    }
+
     private fun openPopup(resultMsg: android.os.Message?): Boolean {
         return try {
             val main = wv ?: return false
@@ -106,10 +113,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                     if (el % 2000 < 700 || el < 700) log("نافذة الإعلان +" + (el / 1000) + "ث: " + (if (u.isBlank()) "(فاضي)" else u.take(70)) + (if (real) "" else " — لسه مش رابط حقيقي"))
                     val doneReal = real && System.currentTimeMillis() - realSince >= holdMs
                     if (doneReal || el >= 22000) {
-                        try { (pw.parent as? android.view.ViewGroup)?.removeView(pw); pw.stopLoading(); pw.loadUrl("about:blank"); pw.destroy() } catch (_: Throwable) {}
-                        synchronized(popups) { popups.remove(pw) }
                         popupsClosed++
-                        log("قفلت نافذة الإعلان بعد " + (el / 1000) + "ث (" + (if (doneReal) "" + (holdMs / 1000) + "ث بعد رابط حقيقي" else "الحد الأقصى 22ث، فضلت " + (if (real) "حقيقية" else "فاضية")) + ")")
+                        log("نافذة الإعلان فضلت مفتوحة (مش هقفلها دلوقتي، هتتقفل في آخر العملية) بعد " + (el / 1000) + "ث (" + (if (doneReal) "" + (holdMs / 1000) + "ث بعد رابط حقيقي" else "الحد الأقصى 22ث، فضلت " + (if (real) "حقيقية" else "فاضية")) + ")")
                     } else hd.postDelayed(this, 600)
                 }
             }
@@ -202,6 +207,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     }
 
     fun destroy() {
+        closeAllPopups()
         val w = wv ?: return
         wv = null
         try { w.stopLoading() } catch (_: Throwable) {}
@@ -663,7 +669,7 @@ return out.join('\n');})()"""
         if (!site.contains("://")) site = "https://$site"
         site = site.trimEnd('/')
         try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
-        srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; wall = false; curSrv = "السيرفر الأول"
+        srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; wall = false; refreshes = 0; curSrv = "السيرفر الأول"
         web.clearSiteData()
         log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
         val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
@@ -792,7 +798,7 @@ return out.join('\n');})()"""
             cleanAds(web, log)
             val sec = (System.currentTimeMillis() - t0) / 1000
             val wt = web.js(TXTJS)
-            if (wt.contains("النوافذ المنبثقة مقفولة")) { wall = true; log("⛔ ظهر جدار «النوافذ المنبثقة مقفولة» في صفحة $ek — وقفت العملية."); break }
+            if (wt.contains("النوافذ المنبثقة مقفولة")) { log("⚠ ظهر جدار «النوافذ المنبثقة مقفولة» في صفحة $ek — بخرج من الصفحة دي"); break }
             if (sec >= 2 && isHome(web.url())) { log("وصلت الرئيسية — بوقف الصفحة دي"); break }
             val txt = web.js(TXTJS)
             val h = web.html()
@@ -857,6 +863,24 @@ return out.join('\n');})()"""
         if (r.isNotBlank()) { adCloses++; log("إعلان فيديو ظاهر — ضغطت زرار الإغلاق: " + r.take(150)); delay(1500) }
     }
 
+    private var refreshes = 0
+    private suspend fun isStripped(web: Web): Boolean = (web.js("(function(){try{return ((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').length+''}catch(e){return '9999'}})()").toIntOrNull() ?: 9999) < 150
+
+    /** wall or stripped page: reload the saved watching URL, wait until ready, short human pause */
+    private suspend fun recoverWatch(web: Web, log: (String) -> Unit, w0: String): Boolean {
+        if (refreshes >= 3) { log("⛔ وصلت حد الريفرش (3) والصفحة لسه متجرّدة — وقفت"); return false }
+        refreshes++
+        log("الصفحة اتجرّدت أو ظهر الجدار — بعمل ريفرش رقم $refreshes من 3 على: " + w0.take(80))
+        web.load(w0, 2500, 30000)
+        val t0 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - t0 < 15_000L && web.js("(function(){return document.readyState})()") != "complete") delay(500)
+        val w = 2000L + (0..1500).random()
+        log("الصفحة جاهزة بعد الريفرش — انتظار قصير " + w + "ms قبل «تحميل»")
+        delay(w)
+        diag(web, log, "بعد الريفرش")
+        return true
+    }
+
     private suspend fun diag(web: Web, log: (String) -> Unit, tag: String) {
         val d = web.js("(function(){try{var b=(document.body&&document.body.innerText||'').replace(/\\s+/g,' ');return 'url='+location.href.slice(0,80)+' | title='+(document.title||'').slice(0,40)+' | ready='+document.readyState+' | bodyLen='+b.length+' | a/button/li='+document.querySelectorAll('a,button,li').length+' | iframes='+document.querySelectorAll('iframe').length+' | text='+b.slice(0,120)+' | bodyKids='+Array.prototype.slice.call(document.body.children).slice(0,8).map(function(c){return c.tagName+'#'+(c.id||'')+'.'+((c.className||'')+'').toString().slice(0,18)+'['+(c.innerText||'').length+']'}).join(',')+' | big='+Array.prototype.slice.call(document.querySelectorAll('body *')).filter(function(e){var cs=getComputedStyle(e);if(cs.position!=='fixed'&&cs.position!=='absolute')return false;var r=e.getBoundingClientRect();return r.width>window.innerWidth*0.6&&r.height>window.innerHeight*0.3}).slice(0,3).map(function(e){return e.tagName+'#'+(e.id||'')+'.'+((e.className||'')+'').toString().slice(0,18)+' txt'+(e.innerText||'').length+' bg='+getComputedStyle(e).backgroundImage.slice(0,40)}).join(';')+' | shadow='+Array.prototype.slice.call(document.querySelectorAll('*')).filter(function(e){return !!e.shadowRoot}).length+' | canv='+document.querySelectorAll('canvas').length+' | hook='+((window.__rz||[]).slice(0,6).join(' ## '))}catch(e){return 'err '+e}})()")
         log("تشخيص ($tag): " + d.take(1100) + " | أزرار: " + web.labelsDump().take(120))
@@ -871,8 +895,7 @@ return out.join('\n');})()"""
     private suspend fun checkAdblock(web: Web, log: (String) -> Unit, where: String): Boolean {
         val t = web.js("(function(){try{return (document.body.innerText||'').slice(0,4000)}catch(e){return ''}})()")
         if (t.contains("النوافذ المنبثقة مقفولة") || t.contains("النوافذ المنبثقة")) {
-            wall = true
-            log("⛔ ظهر جدار «النوافذ المنبثقة مقفولة» على $where (الصفحة " + web.url().take(70) + ") — وقفت العملية. الموقع بيطلب نافذة إعلان منبثقة والتطبيق مش بيفتحها.")
+            log("⚠ ظهر جدار «النوافذ المنبثقة مقفولة» على $where (الصفحة " + web.url().take(70) + ") — هعمل ريفرش لو كملت متجرّدة")
             return false
         }
         if (t.contains("مانع الإعلانات") || t.contains("احذف مانع") || t.contains("مانع الاعلانات")) {
@@ -928,20 +951,22 @@ return out.join('\n');})()"""
         var opened = false
         val w0 = web.url()
         fun hostOf(u: String) = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
-        for (attempt in 1..3) {
-            val tab = step(log, "تبويب التحميل", "") { if (attempt == 3) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
+        for (attempt in 1..5) {
+            val tab = step(log, "تبويب التحميل", "") { if (attempt == 5) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
             log("الخطوة 4/6 تبويب «تحميل» محاولة $attempt: " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(150)))
             val po0 = web.popupsOpened
             // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL
             val tp = System.currentTimeMillis()
             log("لمست «تحميل» (محاولة $attempt) — براقب ظهور نافذة الإعلان أو الجدار")
+            var wallSeen = false
             var lastU = web.url()
             while (System.currentTimeMillis() - tp < 14_000L && web.popupsOpened == po0) {
                 delay(500)
                 val cu = web.url(); if (cu != lastU) { log("⚠ رابط التاب الرئيسي اتغير بعد " + (System.currentTimeMillis() - tp) + "ms: " + cu.take(90)); lastU = cu }
                 val wt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'1':'0'}catch(e){return '0'}})()")
-                if (wt == "1") { wall = true; log("⛔ الجدار ظهر بعد " + (System.currentTimeMillis() - tp) + "ms من لمس «تحميل» وقبل أي نافذة إعلان (نوافذ اتفتحت " + web.popupsOpened + ") — وقفت"); return }
+                if (wt == "1") { wallSeen = true; log("⚠ الجدار ظهر بعد " + (System.currentTimeMillis() - tp) + "ms من لمس «تحميل» (نوافذ اتفتحت " + web.popupsOpened + ")"); break }
             }
+            if (wallSeen) { if (!recoverWatch(web, log, w0)) { wall = true; return }; continue }
             log("نافذة الإعلان الأولى: " + (if (web.popupsOpened > po0) "اتفتحت بعد " + (System.currentTimeMillis() - tp) + "ms من اللمس" else "ما اتفتحتش خلال 14ث"))
             if (web.popupsOpened > po0) {
                 log("الموقع فتح " + (web.popupsOpened - po0) + " نافذة إعلان — بستنى تتقفل")
@@ -955,6 +980,7 @@ return out.join('\n');})()"""
                 if (web.url().substringBefore("#") != w0.substringBefore("#")) { log("برجّع الصفحة المحفوظة (من غير رجوع): " + w0.take(80)); web.load(w0, 2500, 30000) }
                 else log("رجعت على صفحة المشاهدة المحفوظة")
                 diag(web, log, "بعد الرجوع قبل الكليك التاني")
+                if (isStripped(web)) { if (!recoverWatch(web, log, w0)) return; continue }
                 val wj = 5000L + (0..3500).random()
                 log("انتظار " + wj + "ms قبل كليك «تحميل» التاني (بيتغير كل مرة)")
                 delay(wj)
@@ -965,9 +991,10 @@ return out.join('\n');})()"""
                 while (System.currentTimeMillis() - tw2 < 12_000L) {
                     delay(1000)
                     val bt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'1':'0'}catch(e){return '0'}})()")
-                    if (bt == "1") { wall = true; log("⛔ الجدار ظهر بعد " + (System.currentTimeMillis() - tw2) / 1000 + "ث من الكليك التاني، ونوافذ اتفتحت " + web.popupsOpened + " واتقفلت " + web.popupsClosed + " — وقفت"); return }
+                    if (bt == "1") { wallSeen = true; log("⚠ الجدار ظهر بعد " + (System.currentTimeMillis() - tw2) / 1000 + "ث من الكليك التاني (نوافذ اتفتحت " + web.popupsOpened + " واتسوّت " + web.popupsClosed + ")"); break }
                     if (web.pillDump().isNotBlank()) { log("قسم التحميل اتفتح بعد " + (System.currentTimeMillis() - tw2) / 1000 + "ث"); break }
                 }
+                if (wallSeen) { if (!recoverWatch(web, log, w0)) { wall = true; return }; continue }
             }
             web.allowNav = true
             var left = false
@@ -989,6 +1016,7 @@ return out.join('\n');})()"""
             log("تأكيد فتح قسم التحميل: " + (if (opened) "اتفتح (" + pd.split("\n").size + " زرار جودة)" else "لسه مفتحش"))
             if (opened) break
             diag(web, log, "القسم لسه مفتحش")
+            if (isStripped(web)) { if (!recoverWatch(web, log, w0)) return; continue }
             log("القسم لسه مفتحش — بستنى 5ث وبحاول تاني")
             delay(5000)
         }

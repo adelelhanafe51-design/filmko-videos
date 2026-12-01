@@ -76,7 +76,9 @@ class MainActivity : Activity() {
         for (x in v) addView(x)
     }
 
-    private fun stamp(s: String) = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) + "  " + s
+    private val baseWall = System.currentTimeMillis()
+    private val baseElapsed = android.os.SystemClock.elapsedRealtime()
+    private fun stamp(s: String) = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(baseWall + (android.os.SystemClock.elapsedRealtime() - baseElapsed))) + "  " + s
 
     private fun log(s: String) {
         runOnUiThread {

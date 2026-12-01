@@ -28,6 +28,9 @@ on:
       parallel_test:
         description: "1 = force the parallel 1080 encode path (testing only)"
         required: false
+      test_mode:
+        description: "1 = do not dispatch publish after the release (measurement only)"
+        required: false
 permissions:
   contents: write
   actions: write
@@ -43,6 +46,7 @@ jobs:
       URL: ${{ inputs.url }}
       IN_URL: ${{ inputs.url }}
       PAR_TEST: ${{ inputs.parallel_test }}
+      TEST_MODE: ${{ inputs.test_mode }}
       VID: ${{ inputs.id }}
       JOB_ID: ${{ inputs.job_id }}
       ITEM_ID: ${{ inputs.item_id }}
@@ -81,15 +85,40 @@ jobs:
           TAG="v-$VID"
           if gh release view "$TAG" >/dev/null 2>&1; then echo "already published"; exit 0; fi
           mkdir -p work
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq ffmpeg aria2 >/dev/null
           SRC="work/src.bin"
           vh() { ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$1" 2>/dev/null | head -n1 | tr -d '\r' || true; }
+          # tools: no apt-get update (that costs ~90s) - direct install, static ffmpeg as fallback
+          setup_tools() {
+            command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 && command -v aria2c >/dev/null 2>&1 && return 0
+            sudo apt-get install -y -qq ffmpeg aria2 >/dev/null 2>&1 || true
+            command -v ffmpeg >/dev/null 2>&1 && command -v aria2c >/dev/null 2>&1 && return 0
+            echo "apt install unavailable: static ffmpeg fallback"
+            mkdir -p /opt/ffm
+            curl -fsSL --retry 3 --max-time 240 -o /tmp/ffm.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
+              && tar -xJf /tmp/ffm.tar.xz -C /opt/ffm --strip-components=1 && export PATH="/opt/ffm:$PATH" || true
+          }
+          # parallel curl download (8 ranges) when aria2 is not available
+          curl_par() { # $1=url $2=out
+            local u="$1" o="$2" sz i n=8 pids=() got=0 chunk s e
+            sz="$(curl -sSIL --max-time 30 "$u" | awk 'BEGIN{IGNORECASE=1}/^content-length:/{v=$2}END{gsub(/\r/,"",v);print v}')"
+            case "$sz" in ''|*[!0-9]*) curl -sSL --retry 3 --max-time 3000 -C - -A "filmko-fetch/1.0" -o "$o" "$u"; return $? ;; esac
+            chunk=$(( (sz + n - 1) / n ))
+            for ((i=0;i<n;i++)); do
+              s=$((i*chunk)); e=$(( (i+1)*chunk - 1 )); [ "$e" -ge "$sz" ] && e=$((sz-1))
+              [ "$s" -le "$e" ] || continue
+              curl -sSL --retry 3 --max-time 3000 -r "$s-$e" -A "filmko-fetch/1.0" -o "$o.part$i" "$u" & pids+=($!)
+            done
+            for i in "${pids[@]}"; do wait "$i" || got=1; done
+            if [ "$got" = 0 ] && cat "$o".part* > "$o" 2>/dev/null && [ "$(stat -c %s "$o")" = "$sz" ]; then rm -f "$o".part*; return 0; fi
+            rm -f "$o" "$o".part*; return 1
+          }
+          setup_tools
 
           # 2) رابط مباشر لملف: aria2 بعدة اتصالات + استكمال + إعادة محاولة، ومراقبة السرعة.
           #    نلف على كل المصادر (الرابط الأساسي + المرايا): مصدر بطيء أو ميت نسيبه ونكمل على اللي بعده.
           dl_aria() { # $1 = url
             local u="$1" chk
+            if ! command -v aria2c >/dev/null 2>&1; then curl_par "$u" "$SRC"; return $?; fi
             for chk in true; do
               aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 \
                 --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 \
@@ -224,12 +253,25 @@ jobs:
               done
               segok=0
               if [ "$disp" -eq "$NSEG" ]; then
-                w0=$(date +%s)
+                declare -A SAT=(); w0=$(date +%s); lastn=-1; lastchg=$(date +%s)
                 while [ $(( $(date +%s) - w0 )) -lt 3000 ]; do
-                  nd="$(gh release view "$TAGP" --json assets -q '[.assets[].name|select(test("^done-[0-9]+\\.txt$"))]|length' 2>/dev/null || echo 0)"
+                  assets="$(gh release view "$TAGP" --json assets -q '.assets[].name' 2>/dev/null || true)"
+                  nd="$(printf '%s\n' "$assets" | grep -c '^done-[0-9]*\.txt$' || true)"
                   [ "${nd:-0}" -ge "$NSEG" ] && { segok=1; break; }
-                  if gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 40 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-seg '"$VID"' "))|.conclusion' 2>/dev/null | grep -qx failure; then echo "a slice run failed"; break; fi
-                  sleep 15
+                  if [ "${nd:-0}" != "$lastn" ]; then lastn="${nd:-0}"; lastchg=$(date +%s); fi
+                  for ((si=0; si<NSEG; si++)); do
+                    printf '%s\n' "$assets" | grep -qx "done-$si.txt" && continue
+                    a="${SAT[$si]:-0}"; [ "$a" -ge 2 ] && continue
+                    st="$(gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 60 --json displayTitle,status -q "[.[]|select(.displayTitle|test(\"encode-seg $VID $si\\$\"))]|(.[0]//{})|(.status//\"\")" 2>/dev/null || echo "")"
+                    case "$st" in queued*|in_progress*|waiting*|pending*|requested*) continue ;; esac
+                    if [ $(( $(date +%s) - lastchg )) -lt 240 ]; then continue; fi
+                    sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
+                    sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
+                    if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
+                    [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
+                    if gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}"; then SAT[$si]=$((a+1)); echo "re-dispatched slice $si (attempt $((a+1)))"; lastchg=$(date +%s); fi
+                  done
+                  sleep 20
                 done
               fi
               if [ "$segok" = 1 ]; then
@@ -346,7 +388,8 @@ jobs:
 
           # ---- مرايا: نفس الملفات المشفرة على أماكن تانية (فشل أي مرآة لا يوقف العملية) ----
           echo '{}' > "$ID.mirrors.json"
-          for f in ./*.flk; do
+          up_one() { # $1 = file: every quality uploads in parallel below
+            local f="$1" n urls=() mr mt cb ca cp
             n="$(basename "$f" .flk)"
             urls=()
             if [ -n "${MIRROR_REPOS:-}" ]; then
@@ -375,15 +418,20 @@ jobs:
               done <<< "$CUSTOM_ENDPOINTS"
             fi
             if [ "${#urls[@]}" -gt 0 ]; then
-              arr="$(printf '%s\n' "${urls[@]}" | jq -R . | jq -s .)"
-              jq --arg k "$n" --argjson v "$arr" '.[$k]=$v' "$ID.mirrors.json" > t.json && mv t.json "$ID.mirrors.json"
+              printf '%s\n' "${urls[@]}" | jq -R . | jq -s --arg k "$n" '{($k): .}' > "$ID.mirrors.$n.json"
             fi
-          done
+          }
+          UPIDS=(); for f in ./*.flk; do up_one "$f" & UPIDS+=($!); done
+          for p in "${UPIDS[@]}"; do wait "$p" || true; done
+          if ls "$ID".mirrors.*.json >/dev/null 2>&1; then
+            jq -s 'reduce .[] as $x ({}; . * $x)' "$ID".mirrors.*.json > "$ID.mirrors.json" 2>/dev/null || echo '{}' > "$ID.mirrors.json"
+            rm -f "$ID".mirrors.*.json
+          fi
 
             gh release create "$TAG" ./*.flk "./$ID.key" "./$ID.mirrors.json" --title "$VID" --notes "filmko video"
             pjstatus fetch ok
             # لا نستنى جدولة GitHub (ممكن تتأخر لساعة): نشغّل النشر فورًا
-            gh workflow run ext_watch.yml -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && echo "publish dispatched" || echo "publish dispatch skipped (cron will pick it up)"
+            if [ "${TEST_MODE:-}" = 1 ]; then echo "test_mode: publish not dispatched"; else gh workflow run ext_watch.yml -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && echo "publish dispatched" || echo "publish dispatch skipped (cron will pick it up)"; fi
           else
             echo "encryption key (flk-pub.pem) is missing: refusing to publish a plain video. Enable encryption in the app first."
             pjstatus fetch failed unknown "مفتاح التشفير مش متظبط"

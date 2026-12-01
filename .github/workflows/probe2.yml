@@ -1,7 +1,5 @@
 name: probe2
 on:
-  push:
-    branches: [inspect-db]
   workflow_dispatch:
 jobs:
   p:

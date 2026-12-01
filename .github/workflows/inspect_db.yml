@@ -1,7 +1,5 @@
 name: inspect-db
 on:
-  push:
-    branches: [inspect-db]
   workflow_dispatch:
 jobs:
   inspect:

@@ -1,11 +1,6 @@
 {
  "name": "set-config",
  "on": {
-  "push": {
-   "branches": [
-    "inspect-db"
-   ]
-  },
   "workflow_dispatch": null
  },
  "jobs": {

@@ -673,6 +673,7 @@ var info='';for(var m=0;m<cands.length&&m<5;m++){var c2=cands[m];info+=c2[1].tag
 var tx,ty,tag;
 if(cands.length&&cands[0][0]<300){var cr2=cands[0][2];tx=cr2.left+cr2.width/2;ty=cr2.top+cr2.height/2;tag=cands[0][1].tagName+'.'+cls(cands[0][1]).slice(0,24);}
 else{tx=pr.right-16;ty=pr.top+pr.height/2;tag='نقطة-جوّه-الزرار-يمين';}
+window.__px=tx;window.__py=ty;
 var el=null;try{el=document.elementFromPoint(tx,ty)}catch(e){}
 window.__iconInfo=info+' || تحت النقطة: '+(el?el.tagName+'.'+cls(el).slice(0,24):'?')+' || الزرار: '+((pill.outerHTML||'')+'').slice(0,140);
 return tag+' || rect '+Math.round(pr.left)+','+Math.round(pr.top)+','+Math.round(pr.width)+'x'+Math.round(pr.height)+' || free || over - @'+(tx-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(ty-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
@@ -683,6 +684,13 @@ return tag+' || rect '+Math.round(pr.left)+','+Math.round(pr.top)+','+Math.round
         if (loc.isBlank() || loc.startsWith("NOPILL") || loc.startsWith("ERR")) { log("الأيقونة: " + loc.take(80)); return "" }
         return tapResult(loc, 900L)
     }
+
+    /** كل العناصر اللي تحت نقطة الضغط (مكدّس كامل) بالـhref والـtitle بتاع كل واحد */
+    suspend fun pointStack(): String = js("""(function(){try{var x=window.__px||0,y=window.__py||0;
+var a=document.elementsFromPoint(x,y)||[];var o=[];
+for(var i=0;i<a.length&&i<8;i++){var e=a[i];var h='';try{h=e.getAttribute('href')||''}catch(z){}var ti='';try{ti=e.getAttribute('title')||''}catch(z){}
+o.push(e.tagName+'.'+((typeof e.className==='string'?e.className:'')+'').slice(0,18)+' | href='+h.slice(0,90)+' | title='+ti.slice(0,40));}
+return o.join('\n');}catch(e){return ''}})()""")
 
     /** اللي الـWebView شايفه تحت آخر لمسة: النوع والرابط */
     fun hitUnder(): String = try {
@@ -1720,9 +1728,13 @@ return out.join('\n');})()"""
         log("جوّه أزرار الجودات: ⏎ " + web.pillDeepDump().take(1000))
         val before = web.clipText()
         val lp = web.longPressCopyIcon()
-        log("ضغط مطوّل: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(300)))
+        log("ضغط مطوّل: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(280)))
+        log("تحت نقطة الضغط قبل اللمسة: ⏎ " + web.pointStack().ifBlank { "مفيش" }.take(600))
         if (lp.isNotBlank()) {
-            kotlinx.coroutines.delay(1200)
+            kotlinx.coroutines.delay(400)
+            log("تحت نقطة الضغط بعد اللمسة: ⏎ " + web.pointStack().ifBlank { "مفيش" }.take(600))
+            log("الزرار بعد اللمسة: ⏎ " + web.vkAt1080().take(500))
+            kotlinx.coroutines.delay(800)
             val hit = web.hitUnder()
             log("الـWebView تحت الضغط: " + (if (hit.isBlank()) "مفيش" else hit.take(240)))
             vkPick = pickClip(hit)

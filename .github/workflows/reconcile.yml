@@ -1,0 +1,27 @@
+name: reconcile
+run-name: reconcile primary -> alt
+# Keeps the backup project a real mirror of the primary: every document compared by
+# a hash of its full field map, missing ones added, differing ones overwritten, and
+# documents deleted on the primary deleted on the alt. hub run records are copied but
+# never deleted. Writes a hub/reconcile log document on the primary each run.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: reconcile
+  cancel-in-progress: false
+jobs:
+  r:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: reconcile
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: python3 reconcile.py

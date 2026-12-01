@@ -40,9 +40,13 @@ for (const j of jobs) {
 
   if (!tmdbId) { await note('failed', { note: sv('مفيش تعريف TMDb — اكتب الاسم تاني من القسم') }); continue; }
 
-  // compare + verify: keep only links that answer, best quality first
+  // compare + verify: keep only links that answer, best quality first.
+  // dv=true means the DEVICE already verified them (signed CDN tokens are IP-bound to the device,
+  // so a server-side probe would 403 them even when they play) -> trust the device check.
+  const devVerified = j.fields?.dv?.booleanValue === true;
   const checked = [];
-  for (const l of links.slice(0, 40)) if (await alive(l.u)) checked.push(l);
+  if (devVerified) { checked.push(...links.slice(0, 40)); console.log(jid, 'device-verified links: skip server probe'); }
+  else { for (const l of links.slice(0, 40)) if (await alive(l.u)) checked.push(l); }
   if (!checked.length) { await note('failed', { note: sv('كل اللينكات اللي لقاها مش شغالة') }); console.log(jid, 'no live links'); continue; }
   checked.sort((a, b) => b.q - a.q);
   const pick = ctype === 'tv' ? checked : [checked[0]];

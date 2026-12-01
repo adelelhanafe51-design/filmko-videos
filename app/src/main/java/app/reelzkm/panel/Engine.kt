@@ -304,6 +304,27 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
     fun isAd(h: String): Boolean = adHosts.any { h.contains(it) }
 
+    /** بحث أعمق: أي أثر للينك vk في الصفحة كلها — الأتريبيوتس، النصوص، والسكريبتات. قراءة بس، مفيش لمس ولا فتح */
+    suspend fun vkHunt(): String = js("""(function(){try{
+var out=[];var seen={};var pat=/(?:https?:)?(?:\/\/)?(?:m\.)?vk\.com\/doc\d+_\d+/g;var bare=/doc\d{5,}_\d{3,}/g;
+function add(where,v){v=(v||'').replace(/\s+/g,'');if(!v)return;if(seen[v])return;seen[v]=1;out.push(where+' => '+v.slice(0,180));}
+try{var h=document.documentElement.outerHTML||'';var mm=h.match(pat)||[];for(var i=0;i<mm.length&&out.length<20;i++)add('html',mm[i]);}catch(e){}
+try{var ss=document.querySelectorAll('script');for(var j=0;j<ss.length;j++){var t=ss[j].textContent||'';var m1=t.match(pat)||[];for(var k=0;k<m1.length&&out.length<20;k++)add('script#'+j,m1[k]);var m2=t.match(bare)||[];for(var k2=0;k2<m2.length&&out.length<20;k2++)add('script#'+j,'vk.com/'+m2[k2]);}}catch(e){}
+try{var all=document.querySelectorAll('*');for(var a=0;a<all.length&&out.length<20;a++){var e=all[a];var at=e.attributes||{};for(var b=0;b<at.length;b++){var m3=(at[b].value||'').match(bare)||[];for(var c=0;c<m3.length&&out.length<20;c++)add('attr:'+at[b].name,'vk.com/'+m3[c]);}
+if(e.childElementCount===0){var tx=e.textContent||'';var m4=tx.match(pat)||[];for(var d=0;d<m4.length&&out.length<20;d++)add('text',m4[d]);}}}catch(e){}
+return out.join('\n');}catch(e){return ''}})()""")
+
+    /** شكل أيقونة النسخ وكود الـonclick بتاعها — عشان نعرف إزاي الموقع بيبني اللينك */
+    suspend fun copyIconDump(): String = js("""(function(){try{var out=[];var all=document.querySelectorAll('a,button,i,span,img,div,svg');
+for(var i=0;i<all.length&&out.length<6;i++){var e=all[i];var oc='';try{oc=e.getAttribute('onclick')||'';}catch(x){}
+var cl=(e.className||'')+'';var ti='';try{ti=e.getAttribute('title')||'';}catch(x){}
+if(!/copy|clipboard|نسخ/i.test(oc+' '+cl+' '+ti))continue;
+out.push(e.tagName+' | title='+ti.slice(0,30)+' | onclick='+oc.slice(0,180)+' | class='+cl.slice(0,60));}
+return out.join('\n');}catch(e){return ''}})()""")
+
+    /** دوال النسخ العامة في الصفحة (لو اللينك بيتبني جوه دالة) */
+    suspend fun copyFnDump(): String = js("""(function(){try{var out=[];for(var k in window){try{if(!/copy|clip|نسخ/i.test(k))continue;var f=window[k];if(typeof f!=='function')continue;out.push(k+': '+String(f).slice(0,240));}catch(e){}}return out.slice(0,6).join('\n');}catch(e){return ''}})()""")
+
     /** لينكات vk.com/doc اللي في أيقونات النسخ جنب كل جودة، مع أقرب جودة والمجموعة — قراءة من الأتريبيوتس بس، مفيش أي لمس ولا فتح */
     suspend fun vkLinks(): String = js("""(function(){try{var out=[];var els=document.querySelectorAll('a,button,div,span,i,img');
 for(var i=0;i<els.length;i++){var e=els[i];var at=e.attributes||{};var bag='';
@@ -1562,7 +1583,16 @@ return out.join('\n');})()"""
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
         val vkRaw = web.vkLinks()
         if (vkRaw.isNotBlank()) log("لينكات vk في أيقونات النسخ (قراءة من الأتريبيوتس، من غير لمس): ⏎ " + vkRaw.take(700))
-        val vkPick = pickVk(vkRaw)
+        var vkPick = pickVk(vkRaw)
+        if (vkPick.isBlank()) {
+            val hunt = web.vkHunt()
+            if (hunt.isNotBlank()) log("بحث أعمق في الصفحة كلها (HTML وسكريبتات وأتريبيوتس): ⏎ " + hunt.take(900))
+            vkPick = pickAny(hunt)
+        }
+        if (vkPick.isBlank()) {
+            log("مفيش أثر للينك vk. شكل أيقونة النسخ: ⏎ " + web.copyIconDump().take(600))
+            log("دوال النسخ في الصفحة: ⏎ " + web.copyFnDump().take(600))
+        }
         if (vkPick.isNotBlank()) {
             autoCopy(vkPick, log)
             log("✓ لينك vk من أيقونة النسخ جنب أعلى جودة — اتنسخ زي ما هو (مفيش لمسة ومفيش فتح)")
@@ -1881,3 +1911,19 @@ return out.join('\n');})()"""
         }
         return ""
     }
+
+/** أول لينك vk في نص البحث، وبيقدّم اللي جنبه 1080 */
+internal fun pickAny(raw: String): String {
+    if (raw.isBlank()) return ""
+    val re = Regex("""(?:https?:)?//?(?:m\.)?vk\.com/doc\d+_\d+""")
+    fun norm(s: String): String {
+        var v = s.trim()
+        if (v.startsWith("//")) v = "https:" + v
+        if (!v.startsWith("http")) v = "https://" + v
+        return v
+    }
+    val lines = raw.split("\n")
+    for (l in lines) if (l.contains("1080")) { val m = re.find(l); if (m != null) return norm(m.value) }
+    for (l in lines) { val m = re.find(l); if (m != null) return norm(m.value) }
+    return ""
+}

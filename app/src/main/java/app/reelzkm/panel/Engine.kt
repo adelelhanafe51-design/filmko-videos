@@ -1,0 +1,595 @@
+package app.reelzkm.panel
+
+import android.content.Context
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
+
+class Found(val kind: String, val url: String, val q: Int)
+
+/** Real Android WebView session: the site's own gate only passes inside a real WebView on the phone. */
+class Web(private val ctx: Context, private val log: (String) -> Unit) {
+    var wv: WebView? = null
+    val hits = ArrayList<String>()
+    private var finished: CompletableDeferred<Unit>? = null
+    private var consoleSeen = 0
+
+    fun hit(u: String) { synchronized(hits) { if (!hits.contains(u)) hits.add(u) } }
+    fun hitList(): List<String> = synchronized(hits) { hits.toList() }
+
+    fun create(): WebView {
+        val w = WebView(ctx)
+        val s = w.settings
+        s.javaScriptEnabled = true
+        s.domStorageEnabled = true
+        s.databaseEnabled = true
+        s.cacheMode = WebSettings.LOAD_DEFAULT
+        s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        s.setSupportMultipleWindows(true)
+        s.javaScriptCanOpenWindowsAutomatically = true
+        try {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(w, true)
+        } catch (_: Throwable) {}
+        w.setDownloadListener { url, _, _, _, _ ->
+            val u = url ?: ""
+            if (u.isNotBlank()) { log("رابط تحميل مباشر: " + u.take(110)); hit(u) }
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
+                val t = (m?.message() ?: "").take(120)
+                if (t.isNotBlank() && consoleSeen < 8) { consoleSeen++; log("console: $t") }
+                return true
+            }
+
+            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
+                val tr = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val tmp = WebView(ctx)
+                tmp.webViewClient = object : WebViewClient() {
+                    private fun go(u: String?) {
+                        val x = u ?: return
+                        log("نافذة جديدة: " + x.take(110))
+                        hit(x)
+                        w.loadUrl(x)
+                    }
+                    override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean { go(req?.url?.toString()); return true }
+                }
+                tr.webView = tmp
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+        w.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                val d = finished
+                if (d != null && !d.isCompleted) d.complete(Unit)
+            }
+
+            override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
+                val u = try { req?.url?.toString() ?: "" } catch (_: Throwable) { "" }
+                if (u.isNotBlank()) {
+                    val x = u.lowercase()
+                    if (x.contains(".mp4") || x.contains("jetload") || x.contains("vkuser") || x.contains("cimanowtv.com/uploads") || x.contains("/api/videos/stream")) hit(u)
+                }
+                return null
+            }
+        }
+        wv = w
+        return w
+    }
+
+    fun destroy() {
+        val w = wv ?: return
+        wv = null
+        try { w.stopLoading() } catch (_: Throwable) {}
+        try { CookieManager.getInstance().flush() } catch (_: Throwable) {}
+        try { w.destroy() } catch (_: Throwable) {}
+    }
+
+    private fun dec(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return try { org.json.JSONTokener(raw).nextValue() as? String ?: "" } catch (_: Throwable) { "" }
+    }
+
+    suspend fun js(code: String): String = suspendCoroutine { c ->
+        try {
+            val w = wv
+            if (w == null) c.resume("") else w.evaluateJavascript(code) { r -> c.resume(dec(r)) }
+        } catch (_: Throwable) { c.resume("") }
+    }
+
+    fun url(): String = try { wv?.url ?: "" } catch (_: Throwable) { "" }
+
+    /** Load a page and wait for it to finish plus a settle time. Returns outerHTML. */
+    suspend fun load(u: String, settleMs: Long = 3000, maxMs: Long = 40000): String {
+        val d = CompletableDeferred<Unit>()
+        finished = d
+        try { wv?.loadUrl(u) } catch (_: Throwable) {}
+        withTimeoutOrNull(maxMs) { d.await() }
+        delay(settleMs)
+        return js("(function(){try{return document.documentElement.outerHTML}catch(e){return ''}})()")
+    }
+
+    suspend fun html(): String = js("(function(){try{return document.documentElement.outerHTML}catch(e){return ''}})()")
+
+    suspend fun back() { try { if (wv?.canGoBack() == true) wv?.goBack() } catch (_: Throwable) {} }
+
+    suspend fun clickText(txt: String): Boolean {
+        val q = JSONObject.quote(txt)
+        return js("(function(){try{var t=" + q + ";var e=document.querySelectorAll('a,button,[role=button]');" +
+            "for(var i=0;i<e.length;i++){var s=((e[i].innerText||e[i].textContent||'')+'').trim();" +
+            "if(s.indexOf(t)>=0){e[i].click();return 'ok'}}return ''}catch(x){return ''}})()") == "ok"
+    }
+
+    suspend fun clickSelector(sel: String): Boolean {
+        val q = JSONObject.quote(sel)
+        return js("(function(){try{var a=document.querySelector(" + q + ");if(a){a.click();return 'ok'}return ''}catch(x){return ''}})()") == "ok"
+    }
+
+    suspend fun clickHref(href: String): Boolean {
+        val q = JSONObject.quote(href)
+        return js("(function(){try{var w=" + q + ";var t=w.replace(/\\/+\$/,'');var as=document.querySelectorAll('a[href]');" +
+            "for(var i=0;i<as.length;i++){var a=as[i];var h=(a.href||'').replace(/\\/+\$/,'');" +
+            "if(h===t){try{a.setAttribute('target','_self');}catch(e){}try{a.scrollIntoView({block:'center'});}catch(e){}a.click();return 'ok'}}return ''}catch(e){return ''}})()") == "ok"
+    }
+
+    /** Wait for the next page load triggered by the page itself (a click). */
+    suspend fun waitNav(maxMs: Long = 15000): Boolean {
+        val d = CompletableDeferred<Unit>()
+        finished = d
+        return withTimeoutOrNull(maxMs) { d.await(); true } ?: false
+    }
+
+    fun armNav(): CompletableDeferred<Unit> { val d = CompletableDeferred<Unit>(); finished = d; return d }
+}
+
+object Hunt {
+    private const val TXTJS = "(function(){try{return (document.body.innerText||'').replace(/\\s+/g,' ').slice(0,160)}catch(e){return ''}})()"
+
+    private val CDJS = """(function(){try{
+var b=document.querySelector('a.downloadbtn');
+if(!b)return '';
+var href=b.href||'';var tx=((b.innerText||b.textContent||'')+'').trim().slice(0,40);
+var dis=false;
+try{dis=b.hasAttribute('disabled')||b.getAttribute('aria-disabled')==='true'||b.hasAttribute('hidden');}catch(e){}
+try{var cs=window.getComputedStyle(b);if((cs.display||'')==='none'||(cs.visibility||'')==='hidden'||(cs.pointerEvents||'')==='none')dis=true;}catch(e){}
+var cd=0;
+try{var all=document.querySelectorAll('[id*=count],[class*=count],[id*=timer],[class*=timer],[id*=wait],[class*=wait]');
+for(var i=0;i<all.length;i++){var t=((all[i].innerText||all[i].textContent||'')+'');var m=t.match(/\d{1,3}/);if(m){var v=parseInt(m[0],10);if(v>cd&&v<=300)cd=v;}}}catch(e){}
+return href+'\u0001'+tx+'\u0001'+(dis?'1':'0')+'\u0001'+cd;
+}catch(e){return ''}})()"""
+
+    private val WATCHJS = """(function(){try{
+var h=(document.documentElement.outerHTML||'');
+var tok='';
+try{var q=(location.search||'');var t=q.match(/[?&]token=([^&]+)/);if(t)tok=t[1];}catch(e){}
+return tok;
+}catch(e){return ''}})()"""
+
+    private val OPENJS = """(function(){try{
+if(window.__flkOpen)return 'ok';
+window.__flkOpen=1;window.__flkOpened=[];
+var o=window.open;
+window.open=function(u,n,f){try{if(u)window.__flkOpened.push(String(u));}catch(e){}
+try{return o.call(window,u,n,f);}catch(e){return null;}};
+return 'ok';}catch(e){return 'err'}})()"""
+
+    private val GATEJS = """(function(){try{
+var b=document.querySelector('a.downloadbtn');
+if(b&&b.href&&b.href.indexOf('http')===0)return 'btn';
+var t='';
+try{var e=document.querySelector('input[name="cf-turnstile-response"]');if(e)t=e.value||'';}catch(e){}
+try{if(!t&&window.turnstile&&window.turnstile.getResponse)t=window.turnstile.getResponse()||'';}catch(e){}
+if(t&&t.length>10)return 'tok';
+return '0';}catch(e){return '0'}})()"""
+
+    private val HUMANJS = """(function(){try{
+var t=((document.body.innerText||'')+'').toLowerCase();
+var u=(location.href||'').toLowerCase();
+if(t.indexOf('confirm you are human')>=0)return '1';
+if(t.indexOf('i am human')>=0)return '1';
+if(t.indexOf('not a robot')>=0)return '1';
+if(t.indexOf('verify you are human')>=0)return '1';
+var ts=false;
+try{var el=document.querySelector('input[name="cf-turnstile-response"],.cf-turnstile,iframe[src*="challenges.cloudflare.com"]');
+if(el){var r=el.getBoundingClientRect();ts=(r.width>0&&r.height>0);}}catch(e){}
+if(ts)return '1';
+if((u.indexOf('redirectingfree')>=0||u.indexOf('href.li')>=0)&&t.length<600)return '1';
+return '0';}catch(e){return '0'}})()"""
+
+    private val DRAINJS = """(function(){try{var a=window.__flkOpened||[];window.__flkOpened=[];return a.join('\n');}catch(e){return ''}})()"""
+
+    private val PILLJS = """(function(){
+function cut(x){var r='';for(var i=0;i<x.length;i++){var c=x.charCodeAt(i);if(c===34||c===39||c===60||c===62||c===32||c===92||c===10||c===9)break;r+=x.charAt(i);}return r;}
+var out=[];var seen={};
+function add(t,h){if(!h||h.indexOf('http')!==0||seen[h])return;seen[h]=1;out.push(t+'||'+h);}
+var qs=['1080p','720p','480p','360p'];
+var as=document.querySelectorAll('a');
+for(var i=0;i<as.length;i++){var a=as[i];var t=(a.textContent||'').replace(/[ \n\t]+/g,' ').trim();var hr=a.getAttribute('href')||'';
+ var tag='';
+ for(var j=0;j<qs.length;j++){if(t.indexOf(qs[j])===0){tag=qs[j];}}
+ if(tag){add(tag,hr);}
+ else if(hr.indexOf('jetload')>=0||hr.indexOf('cimanowtv.com/uploads')>=0||hr.indexOf('vkuserphoto')>=0){add('0p',hr);}}
+var keys=['vk.com/s/v1/doc/','vk.ru/doc','forafile.com/','jetload.','cimanowtv.com/uploads/','vkuserphoto.ru/'];
+var sc=document.querySelectorAll('script');
+for(var k=0;k<sc.length;k++){var s=sc[k].textContent||'';if(s.length>400000)continue;
+ var parts=s.split('http');
+ for(var m=1;m<parts.length;m++){var u='http'+cut(parts[m]);
+  for(var n=0;n<keys.length;n++){if(u.indexOf(keys[n])>=0){add('0p',u);}}}}
+return out.join('\n');})()"""
+
+    private val VIDRX = Regex("""https?://[^\s"'<>]+?\.mp4(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+    private val REVARX = Regex("""(?:https?:)?//[A-Za-z0-9.-]*cimanowtv\.com/uploads/[^\s"'<>\\]+?\.mp4(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+    private val JETRX = Regex("""https?://[A-Za-z0-9.-]*jetload\.[a-z]{2,6}/[^\s"'<>]*?[?&]link=([A-Za-z0-9_\-=%]+)""", RegexOption.IGNORE_CASE)
+    private val VKRX = Regex("""https?://(?:vk\.(?:com|ru)|vkvideo\.ru)/(?:video|doc|s/v1/doc)[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
+    private val VKCDN = Regex("""https?://[A-Za-z0-9.-]*vkuserphoto\.ru/[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
+    private val ARX = Regex("""<a[^>]+href=["']([^"']+)["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val TAGRX = Regex("<[^>]+>")
+    private val ALTRX = Regex("""alt=["']([^"']+)["']""")
+    private val FORMRX = Regex("""<form[^>]+action=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val INPRX = Regex("""<input[^>]+name=["'](q|s|search|query|keyword|keys)["']""", RegexOption.IGNORE_CASE)
+    private val QRX = Regex("""(1080|720|480|360|240)\s*p?""", RegexOption.IGNORE_CASE)
+    private val HARAKAT = Regex("[\u064B-\u065F\u0670]")
+
+    private fun norm(s: String): String {
+        var t = HARAKAT.replace(s, "")
+        t = t.replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ة', 'ه').replace('ى', 'ي')
+        val sb = StringBuilder(t.length)
+        for (ch in t) sb.append(if (Character.isLetterOrDigit(ch) || ch.isWhitespace()) ch.lowercaseChar() else ' ')
+        return sb.toString()
+    }
+
+    private fun words(s: String): Set<String> = norm(s).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
+
+    private fun isMatch(label: String, href: String, name: String): Boolean {
+        val x = words(label); val y = words(name)
+        if (x.isNotEmpty() && y.isNotEmpty() && x.intersect(y).size.toDouble() / x.union(y).size >= 0.5) return true
+        if (y.isEmpty()) return false
+        val slug = try { URLDecoder.decode(URL(href).path ?: "", "UTF-8") } catch (_: Throwable) { href }
+        val have = words(label + " " + slug.replace('-', ' ').replace('/', ' '))
+        return y.intersect(have).size.toDouble() / y.size >= 0.7
+    }
+
+    private fun anchors(pageUrl: String, html: String): List<Pair<String, String>> {
+        val base = try { URL(pageUrl) } catch (_: Throwable) { return emptyList() }
+        val out = ArrayList<Pair<String, String>>()
+        for (m in ARX.findAll(html)) {
+            val inner = m.groupValues[2]
+            val label = (TAGRX.replace(inner, " ") + " " + ALTRX.findAll(inner).joinToString(" ") { it.groupValues[1] }).trim()
+            val href = try { URL(base, m.groupValues[1].replace("&amp;", "&")).toString() } catch (_: Throwable) { continue }
+            if (href.startsWith("http")) out.add(href to label)
+        }
+        return out
+    }
+
+    private fun b64http(s: String): String {
+        val t = s.trim().trim('"', '\'')
+        if (t.length < 8) return ""
+        val padded = if (t.length % 4 == 0) t else t + "=".repeat(4 - t.length % 4)
+        val flags = intArrayOf(android.util.Base64.DEFAULT, android.util.Base64.URL_SAFE, android.util.Base64.NO_WRAP, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        for (fl in flags) {
+            try {
+                val out = String(android.util.Base64.decode(padded, fl), Charsets.UTF_8).trim()
+                if (out.startsWith("http")) return out
+            } catch (_: Throwable) {}
+        }
+        return ""
+    }
+
+    /** kind of a direct file link by its host: jetload / vk / reva, or "" */
+    fun kind(u: String): String {
+        val low = u.lowercase()
+        val host = try { URL(u).host.lowercase() } catch (_: Throwable) { return "" }
+        return when {
+            host.contains("jetload") && low.contains(".mp4") -> "jetload"
+            host.contains("vkuserphoto") -> "vk"
+            host.contains("cimanowtv") && low.contains(".mp4") -> "reva"
+            else -> ""
+        }
+    }
+
+    private fun qOf(s: String): Int = QRX.find(s)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    /** every candidate link in a page's HTML (mp4s, jetload entries, vk docs, reva uploads) */
+    fun harvest(html: String): List<String> {
+        val flat = html.replace("\\/", "/").replace("&amp;", "&")
+        val out = LinkedHashSet<String>()
+        for (m in JETRX.findAll(flat)) {
+            val raw = m.groupValues[1]
+            val d = try { URLDecoder.decode(raw, "UTF-8") } catch (_: Throwable) { raw }
+            val direct = b64http(d).ifBlank { b64http(raw) }
+            out.add(if (direct.isNotBlank()) direct else m.value)
+        }
+        for (m in REVARX.findAll(flat)) out.add(if (m.value.startsWith("//")) "https:" + m.value else m.value)
+        for (m in VKCDN.findAll(flat)) out.add(m.value)
+        for (m in VKRX.findAll(flat)) out.add(m.value)
+        for (m in VIDRX.findAll(flat)) out.add(m.value)
+        return out.toList()
+    }
+
+    /** turn a candidate into a direct file link when possible; logs why not */
+    private fun toDirect(u: String, log: (String) -> Unit): String {
+        if (kind(u).isNotEmpty()) return u
+        val low = u.lowercase()
+        if (low.contains("jetload") && low.contains("link=")) {
+            val raw = u.substringAfter("link=").substringBefore("&")
+            val d = try { URLDecoder.decode(raw, "UTF-8") } catch (_: Throwable) { raw }
+            val direct = b64http(d).ifBlank { b64http(raw) }
+            if (direct.isNotBlank() && kind(direct).isNotEmpty()) return direct
+            log("jetload: فك الرابط ما طلعش ملف مباشر")
+            return ""
+        }
+        if (low.contains("vk.com/") || low.contains("vk.ru/") || low.contains("vkvideo.ru/")) {
+            val f = Net.finalUrl(u)
+            if (f.isNotBlank() && kind(f).isNotEmpty()) return f
+            log("vk: التحويل وصل لـ " + (if (f.isBlank()) "فشل" else f.take(70)) + " مش ملف")
+            return ""
+        }
+        return ""
+    }
+
+    /** one link per server kind, best quality first. A broken candidate is skipped, never fatal. */
+    fun resolve(cands: List<Pair<String, Int>>, log: (String) -> Unit): List<Found> {
+        val got = LinkedHashMap<String, Found>()
+        val seen = HashSet<String>()
+        for ((u, q) in cands.sortedByDescending { it.second }) {
+            if (!seen.add(u)) continue
+            try {
+                val d = toDirect(u, log)
+                if (d.isBlank()) continue
+                val k = kind(d)
+                if (k.isNotEmpty() && !got.containsKey(k)) {
+                    got[k] = Found(k, d, if (q > 0) q else qOf(d))
+                    log("✓ سيرفر $k: " + d.take(90))
+                }
+            } catch (t: Throwable) { log("✗ تخطيت لينك: " + (t.message ?: "").take(50)) }
+        }
+        return got.values.toList()
+    }
+
+    /** jetload first; if present only it. Else vk and reva (both when both exist). */
+    fun pick(all: List<Found>): List<Found> {
+        val j = all.firstOrNull { it.kind == "jetload" }
+        if (j != null) return listOf(j)
+        return all.filter { it.kind == "vk" || it.kind == "reva" }
+    }
+
+    private suspend fun <T> step(log: (String) -> Unit, name: String, def: T, block: suspend () -> T): T = try {
+        block()
+    } catch (e: CancellationException) { throw e } catch (t: Throwable) {
+        log("✗ خطوة فشلت ($name): " + (t.message ?: t.javaClass.simpleName).take(80) + " — كملت")
+        def
+    }
+
+    private fun searchUrls(site: String, name: String, formHtml: String): List<String> {
+        val b = site.trimEnd('/')
+        val eq = URLEncoder.encode(name, "UTF-8")
+        val out = ArrayList<String>()
+        val action = FORMRX.find(formHtml)?.groupValues?.get(1)?.trim().orEmpty()
+        val fname = INPRX.find(formHtml)?.groupValues?.get(1)?.trim().orEmpty()
+        if (action.isNotBlank() && fname.isNotBlank()) {
+            val a = try { URL(URL("$b/"), action.replace("&amp;", "&")).toString() } catch (_: Throwable) { "" }
+            if (a.startsWith("http")) out.add(if (a.contains("?")) "$a&$fname=$eq" else "$a?$fname=$eq")
+        }
+        out.add("$b/?s=$eq")
+        return out.distinct()
+    }
+
+    /** Full run: root -> site search -> click the matching result -> the site's own gate -> links. */
+    suspend fun run(web: Web, siteIn: String, names: List<String>, log: (String) -> Unit): List<Found> {
+        var site = siteIn.trim()
+        if (site.isBlank()) { log("✗ اكتب الموقع الأول"); return emptyList() }
+        if (!site.contains("://")) site = "https://$site"
+        site = site.trimEnd('/')
+        log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
+        val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
+        log("الرئيسية: " + rootHtml.length + " حرف — " + web.url().take(70))
+        if (rootHtml.isNotBlank() && web.js(HUMANJS) == "1") waitHuman(web, log, "الرئيسية")
+
+        var titleUrl = ""
+        var titleHtml = ""
+        loop@ for (name in names) {
+            for (su in searchUrls(site, name, web.html().ifBlank { rootHtml }).take(2)) {
+                val sh = step(log, "بحث الموقع", "") { web.load(su, 2500, 40000) }
+                log("بحث '$name' على ${su.take(70)}: ${sh.length} حرف")
+                if (sh.isBlank()) continue
+                if (web.js(HUMANJS) == "1") waitHuman(web, log, "صفحة البحث")
+                val cur = web.url().ifBlank { su }
+                val cand = anchors(cur, web.html().ifBlank { sh }).firstOrNull { (h, l) -> isMatch(l, h, name) && h.trimEnd('/') != site }
+                if (cand == null) { log("مفيش نتيجة مطابقة لـ '$name' في هذه الصفحة"); continue }
+                log("نتيجة الموقع: " + cand.first.take(100))
+                delay(900)
+                val nav = web.armNav()
+                val clicked = web.clickHref(cand.first)
+                var ok = false
+                if (clicked) { ok = withTimeoutOrNull(15000) { nav.await(); true } ?: false }
+                if (!ok) {
+                    log("الضغط ما فتحش صفحة — بفتح رابط النتيجة نفسه")
+                    web.load(cand.first, 2500, 40000)
+                } else delay(3000)
+                titleUrl = web.url().ifBlank { cand.first }
+                titleHtml = web.html()
+                log("صفحة العنوان: " + titleUrl.take(90) + " — " + titleHtml.length + " حرف")
+                if (titleHtml.isNotBlank()) break@loop
+            }
+        }
+        if (titleHtml.isBlank()) { log("✗ ما لقيتش صفحة للعمل على الموقع ده"); return emptyList() }
+        if (web.js(HUMANJS) == "1") waitHuman(web, log, "صفحة العنوان")
+
+        val cands = LinkedHashMap<String, Int>()
+        fun add(u: String, q: Int) { if (!cands.containsKey(u)) cands[u] = q }
+        for (u in harvest(titleHtml)) add(u, 0)
+        for (u in web.hitList()) add(u, 0)
+        log("روابط من صفحة العنوان: " + cands.size)
+        var res = resolve(cands.map { it.key to it.value }, log)
+
+        if (res.isEmpty()) {
+            log("مفيش روابط مباشرة في الصفحة — بمشي مسار بوابة الموقع نفسه")
+            step(log, "مسار البوابة", Unit) { gate(web, log, cands) }
+            res = resolve(cands.map { it.key to it.value } + web.hitList().map { it to 0 }, log)
+        }
+        return res
+    }
+
+    private suspend fun waitHuman(web: Web, log: (String) -> Unit, where: String) {
+        log("تحقق بشري على $where: الصفحة ظاهرة قدامك — حله بنفسك وأنا مستني (لحد 5 دقايق)")
+        val end = System.currentTimeMillis() + 300_000L
+        while (System.currentTimeMillis() < end) {
+            delay(2000)
+            if (web.js(HUMANJS) != "1") { log("اتحل التحقق — كملت"); return }
+        }
+        log("انتهت مهلة التحقق — كملت زي ما هي")
+    }
+
+    private suspend fun drain(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
+        val raw = web.js(DRAINJS)
+        if (raw.isBlank()) return
+        for (x in raw.split("\n")) {
+            val u = x.trim()
+            if (u.isEmpty()) continue
+            log("window.open: " + u.take(110))
+            web.hit(u)
+        }
+    }
+
+    private suspend fun pills(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
+        val seen = LinkedHashMap<String, Int>()
+        for (round in 0 until 25) {
+            val raw = web.js(PILLJS)
+            if (raw.isNotBlank()) {
+                for (line in raw.split("\n")) {
+                    val q = line.substringBefore("||").trim()
+                    val u = line.substringAfter("||", "").trim()
+                    if (!u.startsWith("http")) continue
+                    if (!seen.containsKey(u)) { seen[u] = qOf(q); log("زرار " + q + ": " + u.take(110)) }
+                }
+            }
+            if (seen.size >= 4) break
+            delay(800)
+        }
+        log("روابط صفحة التحميل: " + seen.size)
+        for ((u, q) in seen) cands[u] = q
+        for (u in harvest(web.html())) if (!cands.containsKey(u)) cands[u] = 0
+    }
+
+    private suspend fun gate(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
+        val t0 = System.currentTimeMillis()
+        fun el() = (System.currentTimeMillis() - t0) / 1000
+        log("البوابة: أنا على " + web.url().take(90))
+        log("مراقبة window.open: " + web.js(OPENJS))
+        val w1 = web.clickText("شاهد وحمل") || web.clickText("شاهد و حمل") || web.clickText("مشاهدة")
+        log("كليك شاهد وحمل (1): " + (if (w1) "اتعمل" else "الزرار مش موجود"))
+        delay(2000)
+        drain(web, log, cands)
+        log("الصفحة بعد الكليك الأول: " + web.url().take(110))
+        var state = "0"
+        val s1 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - s1 < 60_000L) {
+            state = step(log, "قراءة البوابة", "0") { web.js(GATEJS) }
+            if (state != "0") break
+            delay(1000)
+        }
+        log("انتظار البوابة: " + ((System.currentTimeMillis() - s1) / 1000) + "ث — " + (if (state == "btn") "زرار التحميل ظهر" else if (state == "tok") "توكن اتولد" else "لسه مفيش"))
+        step(log, "رجوع", Unit) { web.back() }
+        delay(1500)
+        log("رجعت لصفحة الفيلم: " + web.url().take(110))
+        val w2 = web.clickText("شاهد وحمل") || web.clickText("شاهد و حمل") || web.clickText("مشاهدة")
+        log("كليك شاهد وحمل (2): " + (if (w2) "اتعمل" else "الزرار مش موجود"))
+        delay(2000)
+        drain(web, log, cands)
+        val s2 = System.currentTimeMillis()
+        var state2 = "0"
+        while (System.currentTimeMillis() - s2 < 60_000L) {
+            state2 = step(log, "قراءة البوابة", "0") { web.js(GATEJS) }
+            if (state2 != "0") break
+            if (web.hitList().any { Hunt.kind(it).isNotEmpty() }) break
+            delay(1000)
+        }
+        log("انتظار بعد الكليك التاني: " + ((System.currentTimeMillis() - s2) / 1000) + "ث — " + state2)
+        val w3 = web.clickText("مشاهدة وتحميل") || web.clickText("مشاهدة و تحميل") || web.clickText("مشاهده وتحميل")
+        log("كليك مشاهدة وتحميل: " + (if (w3) "اتعمل" else "الزرار مش موجود"))
+        if (w3) { delay(2500); drain(web, log, cands) }
+
+        var deadline = System.currentTimeMillis() + 120_000L
+        var lastUrl = ""
+        var clicks = 0
+        var fails = 0
+        var humanLogged = false
+        var pillsDone = false
+        var lastDirect = ""
+        while (System.currentTimeMillis() < deadline) {
+            if (web.hitList().any { Hunt.kind(it).isNotEmpty() }) { log("اتمسك لينك مباشر من الشبكة"); return }
+            val cur = web.url()
+            if (cur != lastUrl) {
+                lastUrl = cur
+                log("الصفحة بقت: " + cur.take(100) + " — " + web.js(TXTJS).take(120))
+                if (cur.contains("/watching/") || cur.contains("token=")) {
+                    val tok = web.js(WATCHJS)
+                    log("توكن: " + (if (tok.isBlank()) "مش موجود" else tok.take(40)))
+                    if (!pillsDone) { pillsDone = true; step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) } }
+                    if (cands.keys.any { kind(it).isNotEmpty() || it.contains("vk.") || it.contains("jetload") }) return
+                }
+            }
+            val bi = step(log, "زرار التحميل", "") { web.js(CDJS) }
+            if (bi.isBlank() && web.js(HUMANJS) == "1") {
+                if (!humanLogged) {
+                    humanLogged = true
+                    log("تحقق بشري/عدّاد على " + cur.take(80) + " — شوف النافذة وحله لو مطلوب")
+                    deadline = maxOf(deadline, System.currentTimeMillis() + 300_000L)
+                }
+                delay(2000)
+                continue
+            }
+            if (bi.isNotBlank()) {
+                val p = bi.split('\u0001')
+                val href = p.getOrNull(0).orEmpty()
+                val blocked = p.getOrNull(2).orEmpty() == "1"
+                val cd = p.getOrNull(3).orEmpty().toIntOrNull() ?: 0
+                val httpHref = href.startsWith("http")
+                if (blocked || !httpHref || cd > 0) {
+                    log("الزرار مش جاهز (عدّاد ${cd}ث) — بستنى")
+                    delay(minOf(maxOf(cd, 2), 15) * 1000L)
+                    continue
+                }
+                if (href != lastDirect) {
+                    lastDirect = href
+                    log("فتح href الزرار في نفس الجلسة: " + href.take(110))
+                    web.load(href, 3000, 30000)
+                    drain(web, log, cands)
+                    continue
+                }
+                if (clicks < 4 && web.clickSelector("a.downloadbtn")) {
+                    clicks++
+                    log("كليك a.downloadbtn رقم $clicks")
+                    delay(2500)
+                    drain(web, log, cands)
+                    continue
+                }
+                fails++
+                log("استراتيجية فاشلة رقم $fails على " + cur.take(70))
+                if (fails >= 2) { log("وقفت المسار: استراتيجيتين فشلوا"); break }
+            } else {
+                if (web.clickText("مشاهدة وتحميل") || web.clickText("شاهد وحمل")) log("إعادة كليك (مفيش زرار تحميل لسه)")
+            }
+            delay(2500)
+        }
+        for (u in harvest(web.html())) if (!cands.containsKey(u)) cands[u] = 0
+        log("انتهى المسار: كليكات $clicks — روابط مرشحة " + cands.size)
+    }
+}

@@ -20,6 +20,25 @@ import java.net.URLEncoder
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
+private val DISMISSJS = """(function(){try{var out=[];var vw=window.innerWidth,vh=window.innerHeight;
+var els=document.querySelectorAll('body *');
+for(var i=0;i<els.length;i++){var e=els[i];var cs;try{cs=window.getComputedStyle(e);}catch(x){continue;}
+ var p=cs.position;if(p!=='fixed'&&p!=='absolute')continue;
+ var r=e.getBoundingClientRect();if(r.width<vw*0.6||r.height<vh*0.5)continue;
+ var z=parseInt(cs.zIndex,10);if(!(z>=100))continue;
+ var t=((e.innerText||'')+'');
+ if(t.indexOf('مشاهدة وتحميل')>=0||t.indexOf('سيتم اظهار')>=0||t.indexOf('الجودات')>=0||e.querySelector('a.downloadbtn')||e.querySelector('.cf-turnstile,iframe[src*="challenges.cloudflare.com"]'))continue;
+ var closed=false;
+ var cb=e.querySelectorAll('[class*=close],[id*=close],button,a,div,span');
+ for(var j=0;j<cb.length&&!closed;j++){var c=cb[j];var ct=((c.innerText||c.textContent||'')+'').trim();var cl=((c.className||'')+'')+(c.id||'');
+  if(ct==='x'||ct==='X'||ct==='\u00d7'||ct==='\u2715'||ct.indexOf('إغلاق')>=0||ct.toLowerCase()==='close'||/close/i.test(cl)){try{c.click();closed=true;}catch(x){}}}
+ var d=e.tagName+'.'+((e.className||'')+'').slice(0,25)+' z'+z+' '+Math.round(r.width)+'x'+Math.round(r.height);
+ var still=false;
+ try{var r2=e.getBoundingClientRect();var cs2=window.getComputedStyle(e);still=(cs2.display!=='none'&&r2.width>0);}catch(x){}
+ if(!closed||still){try{e.parentNode.removeChild(e);d+=' removed';}catch(x){}}else{d+=' closed';}
+ out.push(d);if(out.length>=3)break;}
+return out.join(' ## ');}catch(x){return ''}})()"""
+
 class Found(val kind: String, val url: String, val q: Int)
 
 /** Real Android WebView session: the site's own gate only passes inside a real WebView on the phone. */
@@ -28,6 +47,16 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     val hits = ArrayList<String>()
     private var finished: CompletableDeferred<Unit>? = null
     private var consoleSeen = 0
+
+    private val adHosts = listOf("doubleclick", "googlesyndication", "googleadservices", "adservice", "popads", "popcash", "propeller", "adsterra", "exoclick", "clickadu", "adcash", "onclicka", "trafficjunky", "1xbet", "1xlite", "betwinner", "melbet", "mostbet", "pinup", "adnxs", "taboola", "outbrain", "juicyads", "hilltopads", "richads", "monetag", "admaven", "popunder", "bet365", "linebet")
+    private val okHosts = mutableListOf("cimanow", "cimamix", "freex2line", "redirectingfree", "href.li", "jetload", "vk.com", "vk.ru", "vkuser", "vkvideo", "cimanowtv", "cloudflare")
+    private val blockedSeen = HashSet<String>()
+    fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
+    fun isAd(h: String): Boolean = adHosts.any { h.contains(it) }
+    fun isOk(h: String): Boolean = okHosts.any { h.contains(it) }
+
+    /** remove/close full-viewport fixed overlays (ads). Never touches the countdown, red button, pills or the human check. */
+    suspend fun dismissOverlays(): String = js(DISMISSJS)
 
     fun hit(u: String) { synchronized(hits) { if (!hits.contains(u)) hits.add(u) } }
     fun hitList(): List<String> = synchronized(hits) { hits.toList() }
@@ -40,7 +69,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         s.databaseEnabled = true
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        s.setSupportMultipleWindows(true)
+        s.setSupportMultipleWindows(false)
         s.javaScriptCanOpenWindowsAutomatically = true
         try {
             val cm = CookieManager.getInstance()
@@ -57,23 +86,6 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 if (t.isNotBlank() && consoleSeen < 2) { consoleSeen++; log("console: $t") }
                 return true
             }
-
-            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
-                val tr = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val tmp = WebView(ctx)
-                tmp.webViewClient = object : WebViewClient() {
-                    private fun go(u: String?) {
-                        val x = u ?: return
-                        log("نافذة جديدة: " + x.take(110))
-                        hit(x)
-                        w.loadUrl(x)
-                    }
-                    override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean { go(req?.url?.toString()); return true }
-                }
-                tr.webView = tmp
-                resultMsg.sendToTarget()
-                return true
-            }
         }
         w.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -81,8 +93,27 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 if (d != null && !d.isCompleted) d.complete(Unit)
             }
 
+            private fun block(u: String): Boolean {
+                val sch = u.substringBefore(":").lowercase()
+                if (sch == "about" || sch == "javascript") return false
+                if (sch != "http" && sch != "https") { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
+                val h = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
+                if (isAd(h) || !isOk(h)) { log("منعت تحويل خارجي/إعلان: " + h); return true }
+                return false
+            }
+
+            override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean = block(req?.url?.toString() ?: "")
+
+            @Suppress("DEPRECATION")
+            override fun shouldOverrideUrlLoading(v: WebView?, u: String?): Boolean = block(u ?: "")
+
             override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
                 val u = try { req?.url?.toString() ?: "" } catch (_: Throwable) { "" }
+                val host = try { req?.url?.host?.lowercase() ?: "" } catch (_: Throwable) { "" }
+                if (host.isNotEmpty() && isAd(host)) {
+                    if (blockedSeen.add(host) && blockedSeen.size <= 8) log("حجبت طلب إعلان: $host")
+                    return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                }
                 if (u.isNotBlank()) {
                     val x = u.lowercase()
                     if (x.contains(".mp4") || x.contains("jetload") || x.contains("vkuser") || x.contains("cimanowtv.com/uploads") || x.contains("/api/videos/stream")) hit(u)
@@ -219,7 +250,7 @@ if(window.__flkOpen)return 'ok';
 window.__flkOpen=1;window.__flkOpened=[];
 var o=window.open;
 window.open=function(u,n,f){try{if(u)window.__flkOpened.push(String(u));}catch(e){}
-try{return o.call(window,u,n,f);}catch(e){return null;}};
+return null;};
 return 'ok';}catch(e){return 'err'}})()"""
 
     private val GATEJS = """(function(){try{
@@ -250,13 +281,13 @@ return '0';}catch(e){return '0'}})()"""
     private val PILLJS = """(function(){
 function cut(x){var r='';for(var i=0;i<x.length;i++){var c=x.charCodeAt(i);if(c===34||c===39||c===60||c===62||c===32||c===92||c===10||c===9)break;r+=x.charAt(i);}return r;}
 var out=[];var seen={};
-function add(t,h){if(!h||h.indexOf('http')!==0||seen[h])return;seen[h]=1;out.push(t+'||'+h);}
+function add(t,h,c){if(!h||h.indexOf('http')!==0||seen[h])return;seen[h]=1;out.push(t+'||'+h+'##'+(c||''));}
 var qs=['1080p','720p','480p','360p'];
 var as=document.querySelectorAll('a');
 for(var i=0;i<as.length;i++){var a=as[i];var t=(a.textContent||'').replace(/[ \n\t]+/g,' ').trim();var hr=a.getAttribute('href')||'';
  var tag='';
  for(var j=0;j<qs.length;j++){if(t.indexOf(qs[j])===0){tag=qs[j];}}
- if(tag){add(tag,hr);}
+ if(tag){var ctx='';try{var par=a.parentElement;ctx=((par.innerText||'')+'').replace(/\\s+/g,' ').trim().slice(0,50);var g=a;for(var up=0;up<5&&g;up++){var ps=g.previousElementSibling;while(ps){var pt=((ps.innerText||'')+'');if(pt.indexOf('الجودات')>=0){ctx=pt.replace(/\\s+/g,' ').trim().slice(0,30)+' | '+ctx;g=null;break;}ps=ps.previousElementSibling;}if(g)g=g.parentElement;}}catch(e){}add(tag,hr,ctx);}
  else if(hr.indexOf('jetload')>=0||hr.indexOf('cimanowtv.com/uploads')>=0||hr.indexOf('vkuserphoto')>=0){add('0p',hr);}}
 var keys=['vk.com/s/v1/doc/','vk.ru/doc','forafile.com/','jetload.','cimanowtv.com/uploads/','vkuserphoto.ru/'];
 var sc=document.querySelectorAll('script');
@@ -429,6 +460,7 @@ return out.join('\n');})()"""
         if (site.isBlank()) { log("✗ اكتب الموقع الأول"); return emptyList() }
         if (!site.contains("://")) site = "https://$site"
         site = site.trimEnd('/')
+        try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
         log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
         val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
         log("الرئيسية: " + rootHtml.length + " حرف — " + web.url().take(70))
@@ -463,6 +495,7 @@ return out.join('\n');})()"""
         }
         if (titleHtml.isBlank()) { log("✗ ما لقيتش صفحة للعمل على الموقع ده"); return emptyList() }
         if (web.js(HUMANJS) == "1") waitHuman(web, log, "صفحة العنوان")
+        cleanAds(web, log)
 
         val cands = LinkedHashMap<String, Int>()
         fun add(u: String, q: Int) { if (!cands.containsKey(u)) cands[u] = q }
@@ -476,7 +509,71 @@ return out.join('\n');})()"""
             step(log, "مسار البوابة", Unit) { gate(web, log, cands) }
             res = resolve(cands.map { it.key to it.value } + web.hitList().map { it to 0 }, log)
         }
+        // server entry pages (jetload / vk / reva) that show a countdown then a button: wait, click the real button, read the file link
+        if (res.none { it.kind == "jetload" }) {
+            val entries = cands.entries.sortedByDescending { it.value }.map { it.key to it.value }.filter { (u, _) -> kind(u).isEmpty() && entryKind(u).isNotEmpty() }
+            val doneKinds = HashSet<String>()
+            var tried = 0
+            for ((u, q) in entries.sortedBy { if (entryKind(it.first) == "jetload") 0 else 1 }) {
+                val ek = entryKind(u)
+                if (!doneKinds.add(ek) || tried >= 3) continue
+                tried++
+                val fresh = step(log, "صفحة وسيطة $ek", emptyList<String>()) { interstitial(web, log, u, ek) }
+                for (f in fresh) if (!cands.containsKey(f)) cands[f] = q
+                res = resolve(cands.map { it.key to it.value } + web.hitList().map { it to 0 }, log)
+                if (res.any { it.kind == "jetload" }) break
+            }
+        }
         return res
+    }
+
+    private fun entryKind(u: String): String {
+        val h = try { URL(u).host.lowercase() } catch (_: Throwable) { return "" }
+        return when {
+            h.contains("jetload") -> "jetload"
+            h.contains("vk.com") || h.contains("vk.ru") || h.contains("vkvideo") -> "vk"
+            h.contains("cimanowtv") -> "reva"
+            else -> ""
+        }
+    }
+
+    /** same tab: open the server page, watch its countdown, click the one real button (not an ad), collect file links */
+    private suspend fun interstitial(web: Web, log: (String) -> Unit, u: String, ek: String): List<String> {
+        log("صفحة وسيطة ($ek): بفتح " + u.take(90) + " في نفس التاب")
+        val before = web.hitList().toSet()
+        val h0 = web.load(u, 2000, 30000)
+        log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
+        val labels = listOf("Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
+        var clicked = false
+        val t0 = System.currentTimeMillis()
+        val found = LinkedHashSet<String>()
+        while (System.currentTimeMillis() - t0 < 35_000L) {
+            cleanAds(web, log)
+            val sec = (System.currentTimeMillis() - t0) / 1000
+            val txt = web.js(TXTJS)
+            val h = web.html()
+            for (x in harvest(h)) if (kind(x).isNotEmpty()) found.add(x)
+            for (x in web.hitList()) if (!before.contains(x) && kind(x).isNotEmpty()) found.add(x)
+            if (found.isNotEmpty()) { log("لقيت ملف مباشر بعد " + sec + "ث: " + found.first().take(90)); break }
+            if (sec % 5L == 0L) log("عدّاد $ek +" + sec + "ث — " + txt.take(70))
+            if (!clicked && sec >= 3) {
+                val r = web.clickLabel(labels)
+                if (r.isNotBlank() && !r.contains("سيتم")) {
+                    log("كليك زرار $ek بعد " + sec + "ث: " + r.take(120))
+                    clicked = true
+                    delay(2500)
+                    drain(web, log, HashMap())
+                    continue
+                }
+            }
+            if (clicked && sec % 6L == 0L) {
+                val r2 = web.clickLabel(labels)
+                if (r2.isNotBlank()) log("إعادة كليك $ek: " + r2.take(80))
+            }
+            delay(1000)
+        }
+        if (found.isEmpty()) log("صفحة $ek ما طلعتش ملف — الصفحة " + web.url().take(80) + " — الأزرار: " + web.labelsDump().take(200))
+        return found.toList()
     }
 
     private suspend fun waitHuman(web: Web, log: (String) -> Unit, where: String) {
@@ -495,9 +592,17 @@ return out.join('\n');})()"""
         for (x in raw.split("\n")) {
             val u = x.trim()
             if (u.isEmpty()) continue
-            log("window.open: " + u.take(110))
-            web.hit(u)
+            val h = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
+            if (h.isNotEmpty() && !web.isAd(h) && web.isOk(h) && !u.contains("/wp-admin")) {
+                log("window.open (موقع الفلو) -> فتحته في نفس التاب: " + u.take(100))
+                web.load(u, 2500, 30000)
+            } else log("window.open اتسقط: " + u.take(80))
         }
+    }
+
+    private suspend fun cleanAds(web: Web, log: (String) -> Unit) {
+        val r = step(log, "تنضيف الإعلانات", "") { web.dismissOverlays() }
+        if (r.isNotBlank()) for (d in r.split(" ## ")) log("شلت إعلان overlay: " + d.take(90))
     }
 
     private suspend fun pills(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
@@ -507,9 +612,11 @@ return out.join('\n');})()"""
             if (raw.isNotBlank()) {
                 for (line in raw.split("\n")) {
                     val q = line.substringBefore("||").trim()
-                    val u = line.substringAfter("||", "").trim()
+                    val rest = line.substringAfter("||", "")
+                    val u = rest.substringBefore("##").trim()
+                    val ctx = rest.substringAfter("##", "").trim()
                     if (!u.startsWith("http")) continue
-                    if (!seen.containsKey(u)) { seen[u] = qOf(q); log("زرار " + q + ": " + u.take(110)) }
+                    if (!seen.containsKey(u)) { seen[u] = qOf(q); log("زرار " + q + " [" + ctx.take(70) + "]: " + u.take(100)) }
                 }
             }
             if (seen.size >= 4) break
@@ -536,6 +643,7 @@ return out.join('\n');})()"""
         var redClicked = false
         while (System.currentTimeMillis() - s1 < 20_000L) {
             val sec = (System.currentTimeMillis() - s1) / 1000
+            cleanAds(web, log)
             val r = step(log, "الزرار الأحمر", "") { web.clickLabel(listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل")) }
             if (r.isNotBlank() && !r.contains("سيتم")) {
                 log("كليك الزرار الأحمر بعد " + sec + "ث على عنصر: " + r.take(60))
@@ -577,6 +685,7 @@ return out.join('\n');})()"""
                     if (cands.isNotEmpty()) return
                 }
             }
+            cleanAds(web, log)
             val bi = step(log, "زرار التحميل", "") { web.js(CDJS) }
             if (bi.isBlank() && web.js(HUMANJS) == "1") {
                 if (!humanLogged) {

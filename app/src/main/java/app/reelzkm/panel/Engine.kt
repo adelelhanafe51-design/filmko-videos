@@ -1067,35 +1067,6 @@ return out.join('\n');})()"""
             if (pick.isNotBlank()) { found.add(pick); log("✓ اللينك اللي طابق اسم الملف/شكل jetload: " + pick.take(110)); return found.toList() }
             log("مفيش لينك طابق اسم الملف — هكمل بالمسار العام")
         }
-        log("مراقب الكليك: " + web.installClickWatch())
-        log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))
-        val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
-        var clicked = false
-        var retries = 0
-        var dlTried = false
-        val t0 = System.currentTimeMillis()
-        val found = LinkedHashSet<String>()
-        run {
-            val d = bestFromPage(web, log, ek)
-            if (d.isNotBlank()) { found.add(d); log("✓ لينك من مصدر الصفحة من غير كليك (" + ek + "): " + d.take(100)) }
-        }
-        if (!u.contains("jetload") && !web.url().contains("jetload")) {
-            val d = pollWrittenLink(web, log, ek)
-            if (d.isNotBlank()) { found.add(d); return found.toList() }
-        }
-        if (u.contains("jetload") || web.url().contains("jetload")) {
-            val d0 = bestFromPage(web, log, "jetload أول ما الصفحة فتحت")
-            if (d0.isNotBlank()) { found.add(d0); log("✓ لينك jetload من مصدر الصفحة من غير كليك: " + d0.take(100)); return found.toList() }
-            val c1 = web.tapTopCell()
-            log("لمسة طبيعية على أول خانة فوق في jetload: " + (if (c1.isBlank()) "مفيش خانة شكلها جودة/تحميل" else c1.take(170)))
-            log("بفضل جوه الصفحة 12 ثانية زي مستخدم طبيعي (مش بخرج ولا بعمل حاجة)")
-            for (i in 1..12) { delay(1000); if (i % 4 == 0) log("  +" + i + "ث جوه jetload — " + web.js(TXTJS).take(70)) }
-            val c2 = web.tapTopCell()
-            log("لمسة تانية جوه jetload بعد 12ث: " + (if (c2.isBlank()) "مفيش" else c2.take(150)))
-            delay(3000)
-            val d1 = bestFromPage(web, log, "jetload بعد اللمستين")
-            if (d1.isNotBlank()) { found.add(d1); log("✓ لينك jetload بعد اللمستين: " + d1.take(100)); return found.toList() }
-        }
         while (System.currentTimeMillis() - t0 < 40_000L) {
             cleanAds(web, log)
             val sec = (System.currentTimeMillis() - t0) / 1000

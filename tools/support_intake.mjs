@@ -203,9 +203,13 @@ let prepCardMsg = '';
 if (KIND === 'prep') {
   const pj = await fs.getDoc(`prepjobs/${MSG_ID}`);
   const approvedAt = pj ? Number(pj.fields?.approvedAt?.integerValue || 0) : 0;
-  if (!pj || !approvedAt) { say('skip: prepjob has no recorded admin approval'); process.exit(0); }
+  if (!pj) { say('skip: prepjob missing'); process.exit(0); }
+  // قاعدة المستخدم (5:29): المحتوى الجديد يتنشر تلقائي بدون ضغطة. هذا المسار لا يكتب إلا محتوى
+  // جديدًا بالفعل: الحلقات المنشورة تتخطّى في فلتر الحلقات بالأسفل، والاستبدال له مسار confirm
+  // الخاص الذي ما زال يشترط approvedAt. فغياب الضغطة هنا لا يفتح باب تعديل منشور.
+  if (!approvedAt) say(`prep: no tap on ${MSG_ID} -> auto new-content path (published items are skipped below, replacements still need the tap)`);
+  else say(`prep: approved prepjob ${MSG_ID} (approvedAt ${approvedAt})`);
   prepCardMsg = strField(pj, 'card');
-  say(`prep: approved prepjob ${MSG_ID} (approvedAt ${approvedAt})`);
 }
 
 // ---- kind=confirm: "<cid>|<tmdbId>|<type>" in the admin message's sealed confirm ----

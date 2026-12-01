@@ -637,7 +637,7 @@ return icon.tagName+'.'+((icon.className||'')+'').slice(0,40)+' | href='+((icon.
 }catch(x){return ''}})()"""
         val loc = js(j)
         if (loc.isBlank()) return ""
-        return tapResult(loc, 900L)
+        return tapResult(loc, 0L)
     }
 
     /** اللي الـWebView شايفه تحت آخر لمسة: النوع والرابط */
@@ -1683,20 +1683,21 @@ return out.join('\n');})()"""
             vkPick = pickAny(hunt)
         }
         if (vkPick.isBlank()) {
-            log("مفيش أثر للينك في الـDOM — هعمل ضغط مطوّل حقيقي على أيقونة النسخ جنب 1080p في «فائق السرعة»")
+            log("مفيش أثر للينك في الـDOM — هدوس على أيقونة النسخ جنب 1080p في «فائق السرعة» وأاخد اللي بيتنسخ")
+            val before = web.clipText()
             val lp = web.longPressCopyIcon()
-            log("ضغط مطوّل: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(300)))
+            log("دوسة على أيقونة النسخ: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(300)))
             if (lp.isNotBlank()) {
-                kotlinx.coroutines.delay(700)
-                val hit = web.hitUnder()
-                log("الـWebView تحت اللمسة: " + (if (hit.isBlank()) "مفيش" else hit.take(300)))
-                vkPick = pickAny(hit)
-                if (vkPick.isBlank()) {
-                    val ct = web.clipText()
-                    if (ct.isNotBlank()) log("الحافظة بعد الضغط المطوّل: " + ct.take(200))
-                    vkPick = pickAny(ct)
-                }
+                kotlinx.coroutines.delay(900)
+                val ct = web.clipText()
+                if (ct.isNotBlank() && ct != before) log("اللي على الحافظة بعد الدوسة: " + ct.take(220))
+                vkPick = pickAny(ct)
                 if (vkPick.isBlank()) vkPick = pickAny(web.clipLog())
+                if (vkPick.isBlank()) {
+                    val hit = web.hitUnder()
+                    log("الـWebView تحت الدوسة (للمعلومة): " + (if (hit.isBlank()) "مفيش" else hit.take(200)))
+                    vkPick = pickAny(hit)
+                }
                 if (vkPick.isBlank()) { log("شكل أيقونة النسخ: ⏎ " + web.copyIconDump().take(400)); log("دوال النسخ: ⏎ " + web.copyFnDump().take(300)) }
             }
         }

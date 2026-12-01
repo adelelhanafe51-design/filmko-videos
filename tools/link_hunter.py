@@ -9,7 +9,7 @@ prepjob fields: name, kind (movie|series), state (searching|confirm|queued|faile
 import os, sys, re, json, time, ssl, urllib.request, urllib.parse, html
 
 DRY = "--dry" in sys.argv
-UA = "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+UA = "filmko-hunter/1.0"
 CTX = ssl.create_default_context()
 QRX = re.compile(r"(1080|720|480|360|240)\s*p?", re.I)
 VIDRX = re.compile(r"https?://[^\s\"'<>]+?\.(?:mp4)(?:\?[^\s\"'<>]*)?", re.I)

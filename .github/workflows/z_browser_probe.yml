@@ -1,0 +1,15 @@
+name: z-browser-probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: npm i --no-save playwright@1.49.1 && npx playwright install --with-deps chromium
+      - name: read-only search probe (clean session, no evasion)
+        run: node tools/browser_probe.mjs

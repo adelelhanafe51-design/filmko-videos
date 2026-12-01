@@ -1,0 +1,147 @@
+name: prepjobs
+run-name: prepjobs ${{ inputs.action }} ${{ inputs.docId }}
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'list | get | patch'
+        required: true
+        default: 'list'
+      docId:
+        description: 'prepjobs document id (get/patch only, e.g. pmx4p8sen)'
+        required: false
+      fields:
+        description: 'patch only: JSON object of fields to write, e.g. {"harvestBy":"srv","state":"found"}'
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: prepjobs-${{ inputs.action }}-${{ inputs.docId }}
+  cancel-in-progress: false
+jobs:
+  prepjobs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      ACT: ${{ inputs.action }}
+      DOC: ${{ inputs.docId }}
+      FIELDS: ${{ inputs.fields }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: run
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, time
+          import jwt, urllib.request, urllib.parse
+
+          sa = json.loads(os.environ['FIREBASE_SA'])
+          now = int(time.time())
+          claim = {'iss': sa['client_email'],
+                   'scope': 'https://www.googleapis.com/auth/datastore',
+                   'aud': 'https://oauth2.googleapis.com/token',
+                   'iat': now, 'exp': now + 3600}
+          assertion = jwt.encode(claim, sa['private_key'], algorithm='RS256')
+          body = urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                                         'assertion': assertion}).encode()
+          tok = json.load(urllib.request.urlopen(urllib.request.Request(
+              'https://oauth2.googleapis.com/token', data=body), timeout=30))['access_token']
+          project = sa['project_id']
+          base = f"https://firestore.googleapis.com/v1/projects/{project}/databases/(default)/documents"
+          H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
+
+          def dec(v):
+              if 'stringValue' in v: return v['stringValue']
+              if 'integerValue' in v: return int(v['integerValue'])
+              if 'doubleValue' in v: return v['doubleValue']
+              if 'booleanValue' in v: return v['booleanValue']
+              if 'timestampValue' in v: return v['timestampValue']
+              if 'nullValue' in v: return None
+              if 'arrayValue' in v: return [dec(x) for x in v['arrayValue'].get('values', [])]
+              if 'mapValue' in v: return {k: dec(x) for k, x in v['mapValue'].get('fields', {}).items()}
+              return v
+
+          def enc(x):
+              if isinstance(x, bool): return {'booleanValue': x}
+              if isinstance(x, int): return {'integerValue': str(x)}
+              if isinstance(x, float): return {'doubleValue': x}
+              if isinstance(x, str): return {'stringValue': x}
+              if x is None: return {'nullValue': None}
+              if isinstance(x, list): return {'arrayValue': {'values': [enc(i) for i in x]}}
+              if isinstance(x, dict): return {'mapValue': {'fields': {k: enc(v) for k, v in x.items()}}}
+              return {'stringValue': str(x)}
+
+          def plain(doc):
+              return {'id': doc['name'].split('/')[-1],
+                      'updateTime': doc.get('updateTime'),
+                      'fields': {k: dec(v) for k, v in doc.get('fields', {}).items()}}
+
+          def call(url, method='GET', payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              r = urllib.request.Request(url, data=data, method=method, headers=H)
+              try:
+                  with urllib.request.urlopen(r, timeout=40) as x:
+                      return x.status, json.loads(x.read().decode() or '{}')
+              except urllib.error.HTTPError as e:
+                  return e.code, {'error': e.read().decode()[:500]}
+
+          act = os.environ.get('ACT', 'list').strip()
+          doc = (os.environ.get('DOC') or '').strip()
+          out = {'action': act, 'at': int(time.time() * 1000)}
+
+          if act == 'list':
+              docs, token = [], None
+              while True:
+                  u = f"{base}/prepjobs?pageSize=300" + (f"&pageToken={urllib.parse.quote(token)}" if token else '')
+                  st, j = call(u)
+                  if st != 200:
+                      print('list failed', st, j); sys.exit(1)
+                  docs += [plain(d) for d in j.get('documents', [])]
+                  token = j.get('nextPageToken')
+                  if not token: break
+              docs.sort(key=lambda d: d['fields'].get('created') or 0, reverse=True)
+              out['count'] = len(docs)
+              out['docs'] = docs
+
+          elif act in ('get', 'patch'):
+              if not re.fullmatch(r'[a-z0-9]{3,64}', doc):
+                  print('refusing: docId must match [a-z0-9]{3,64}', repr(doc)); sys.exit(1)
+              path = f"{base}/prepjobs/{doc}"
+              if act == 'get':
+                  st, j = call(path)
+                  if st != 200:
+                      print('get failed', st, j); sys.exit(1)
+                  out['doc'] = plain(j)
+              else:
+                  raw = (os.environ.get('FIELDS') or '').strip()
+                  try:
+                      fields = json.loads(raw) if raw else {}
+                  except Exception as e:
+                      print('bad fields json:', e); sys.exit(1)
+                  if not fields:
+                      print('refusing: empty fields'); sys.exit(1)
+                  mask = '&'.join('updateMask.fieldPaths=' + urllib.parse.quote(k) for k in fields)
+                  st, j = call(f"{path}?{mask}", 'PATCH', {'fields': {k: enc(v) for k, v in fields.items()}})
+                  if st != 200:
+                      print('patch failed', st, j); sys.exit(1)
+                  # read-back
+                  st2, j2 = call(path)
+                  out['patched'] = list(fields.keys())
+                  out['doc'] = plain(j2) if st2 == 200 else {'readback_failed': st2}
+                  out['updateTime'] = j.get('updateTime')
+          else:
+              print('unknown action', act); sys.exit(1)
+
+          print(json.dumps(out, ensure_ascii=False)[:2000])
+          with open('result.json', 'w') as f:
+              json.dump(out, f, ensure_ascii=False, indent=1)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prepjobs-result
+          path: result.json
+          retention-days: 3

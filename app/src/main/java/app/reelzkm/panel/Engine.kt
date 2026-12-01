@@ -1039,6 +1039,7 @@ return out.join('\n');})()"""
 
     /** back to the watching page (same tab), then click the small top «تحميل» tab again */
     private suspend fun returnToWatch(web: Web, log: (String) -> Unit) {
+        if (gotDirect) { log("مش راجع لصفحة المشاهدة — اللينك خلاص اتنسخ"); return }
         if (watchU.isBlank()) return
         web.back()
         delay(3000)
@@ -1101,7 +1102,16 @@ return out.join('\n');})()"""
             log("لمسة طبيعية على زرار jetload الأزرق: " + (if (c1.isBlank()) "مفيش زرار بالشكل ده — هجرب أول خانة فوق" else c1.take(170)))
             if (c1.isBlank()) log("أول خانة فوق: " + web.tapTopCell().take(150))
             log("بفضل جوه الصفحة 12 ثانية زي مستخدم طبيعي")
-            for (i in 1..12) { delay(1000); if (i % 4 == 0) log("  +" + i + "ث جوه jetload — " + web.js(TXTJS).take(70)) }
+            var dwell = ""
+            for (i in 1..12) {
+                delay(1000)
+                if (i % 4 == 0) log("  +" + i + "ث جوه jetload — " + web.js(TXTJS).take(70))
+                if (i >= 3) {
+                    val cd = web.hitList().firstOrNull { h -> kind(h) == "direct" && scoreLink(h, toks) > 0 }
+                    if (cd != null) { dwell = cd; log("✓ لينك طلع جوه jetload بعد " + i + "ث من غير ما أستنى الـ12: " + cd.take(90)); break }
+                }
+            }
+            if (dwell.isNotBlank() && valid(dwell, log)) { found.add(dwell); return found.toList() }
             val c2 = web.tapLabel(blue)
             log("اللمسة التانية جوه jetload بعد 12ث (دي اللي بتجيب اللينك): " + (if (c2.isBlank()) "مفيش زرار — هجرب أول خانة فوق" else c2.take(150)))
             if (c2.isBlank()) log("أول خانة فوق (تاني): " + web.tapTopCell().take(150))
@@ -1299,7 +1309,10 @@ return out.join('\n');})()"""
 
     private fun isAdHost(h: String): Boolean = AD_HOSTS.any { h.contains(it) }
 
+    @Volatile private var gotDirect = false
+
     private fun autoCopy(u: String, log: (String) -> Unit) {
+        if (kind(u) == "direct") gotDirect = true
         if (!copiedLinks.add(u)) return
         try { onLink(u) } catch (_: Throwable) {}
         val dt = if (tapAt > 0) " بعد " + (System.currentTimeMillis() - tapAt) + "ms من لمسة «تحميل»" else ""
@@ -1455,6 +1468,7 @@ return out.join('\n');})()"""
                 val cu = web.url(); if (cu != lastU) { log("⚠ رابط التاب الرئيسي اتغير بعد " + (System.currentTimeMillis() - tp) + "ms: " + cu.take(90)); lastU = cu }
                 logWalls(web, log)
                 if (web.wallCount() > wall0) { wallSeen = true; log("⚠ الجدار ظهر بعد " + (System.currentTimeMillis() - tp) + "ms من لمس «تحميل» (نوافذ اتفتحت " + web.popupsOpened + ") — الصفحة متجرّدة=" + isStripped(web)); break }
+                if (web.popupsOpened == po0 && web.pillDump().isNotBlank()) { log("قسم التحميل اتفتح من غير أي نافذة بعد " + (System.currentTimeMillis() - tp) + "ms — مفيش انتظار زيادة"); break }
             }
             if (wallSeen) { val nw = reenterWatch(web, log); if (nw.isBlank()) { wall = true; return }; w0 = nw; continue }
             log("نافذة الإعلان الأولى: " + (if (web.popupsOpened > po0) "اتفتحت بعد " + (System.currentTimeMillis() - tp) + "ms من اللمس" else "ما اتفتحتش خلال 14ث"))
@@ -1498,7 +1512,8 @@ return out.join('\n');})()"""
                 val u = web.url()
                 if (hostOf(u) != hostOf(w0)) { if (!left) log("الصفحة اتحولت لوحدها (إعلان الموقع) — " + hostOf(u) + " — بستنى ترجع"); left = true }
                 else if (left) { log("رجعت لصفحة المشاهدة لوحدها"); break }
-                else if (System.currentTimeMillis() - tw > 12_000L) break
+                else if (web.pillDump().isNotBlank()) { log("قسم التحميل مفتوح — مفيش انتظار زيادة (" + (System.currentTimeMillis() - tw) + "ms)"); break }
+                else if (System.currentTimeMillis() - tw > 6_000L) break
             }
             web.allowNav = false
             if (left && hostOf(web.url()) != hostOf(w0)) { log("✗ الصفحة ما رجعتش لوحدها — وقفت (من غير رجوع يدوي)"); return }
@@ -1531,10 +1546,11 @@ return out.join('\n');})()"""
         }
         if (!greenDone) {
             step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
-            pace(log, 5, "استنى بعد فتح قسم التحميل قبل لمس الجودة")
+            pace(log, 2, "استنى بعد فتح قسم التحميل قبل لمس الجودة")
             checkAdblock(web, log, "قسم التحميل")
             step(log, "لمس الجودات", Unit) { pillPhase(web, log) }
         } else log("مش هلمس أزرار الجودات خالص — اللينك اتاخد من نص الصفحة زي ما طلبت")
+        if (gotDirect) { log("اللينك المباشر في إيدنا — مفيش داعي لأي سيرفر أو دورة تانية"); return }
         if (pillFound.isNotEmpty()) { log("لقيت لينك من الجودات — بوقف (مفيش حاجة للسيرفرات)"); return }
         val watchUrl = web.url()
         watchU = watchUrl
@@ -1587,7 +1603,14 @@ return out.join('\n');})()"""
         if (total != null) log("حجم الملف: " + (total / 1_000_000) + " MB")
         val forb = code == 403 || code == 401
         val bad = adh || small || (!forb && ((!vid && !ct.startsWith("video/")) || ct.startsWith("text/") || ct.contains("html") || ct.contains("json"))) || code == 404 || code == 410
-        if (forb && !adh && !small) log("السيرفر رد " + code + " على الفحص بطلب من غير جلسة — مش معناها إن اللينك ميت، هسيبه للمتصفح")
+        if (forb && !adh && !small) {
+            val jsU = u.replace("\\", "\\\\").replace("'", "\\'")
+            try { webRef?.js("(function(){try{window.__chk='جاري';fetch('" + jsU + "',{method:'GET',headers:{'Range':'bytes=0-1'},credentials:'include'}).then(function(r){window.__chk='رد '+r.status}).catch(function(e){window.__chk='فشل' });return 'بدأت'}catch(e){return 'مش قادر'}})()") } catch (_: Throwable) {}
+            kotlinx.coroutines.delay(1800)
+            val chk = try { webRef?.js("(function(){try{return window.__chk||''}catch(e){return ''}})()") ?: "" } catch (_: Throwable) { "" }
+            val good = chk.contains("200") || chk.contains("206")
+            log("السيرفر رد " + code + " على طلب من برّه الجلسة. فحص من جوه الصفحة (بالجلسة والكوكيز): " + (if (chk.isBlank()) "ما اتقراش" else chk) + " ⇒ " + (if (good) "اللينك شغال، والرفض كان لطلبنا إحنا من غير جلسة" else "اللينك نفسه محتاج جلسة الموقع — لو فتحته برّه مش هينزل"))
+        }
         if (!bad) autoCopy(u, log)
         log("فحص الرابط: host=" + host + " | مسار " + (if (vid) "ملف فيديو" else "مش ملف فيديو") + " | رد=" + (if (pr.isBlank()) "ما اتفحصش" else pr.take(80)) + " ⇒ " + (if (bad) "مرفوض" else if (code in 200..206) "سليم" else "مقبول (السيرفر ما سمحش بالفحص)"))
         return !bad

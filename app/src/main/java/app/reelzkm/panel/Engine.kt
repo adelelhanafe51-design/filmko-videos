@@ -137,6 +137,21 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             "if(s.indexOf(t)>=0){e[i].click();return 'ok'}}return ''}catch(x){return ''}})()") == "ok"
     }
 
+    /** click the smallest visible element whose own text contains one of the labels; returns "tag:text" or "" */
+    suspend fun clickLabel(labels: List<String>): String {
+        val arr = org.json.JSONArray(labels).toString()
+        return js("(function(){try{var L=" + arr + ";var els=document.querySelectorAll('a,button,div,span,input,p,li,h1,h2,h3');var best=null;var bl=1e9;" +
+            "for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.value||e.textContent||'')+'').replace(/\\s+/g,' ').trim();if(!t||t.length>60)continue;" +
+            "var ok=false;for(var j=0;j<L.length;j++){if(t.indexOf(L[j])>=0)ok=true;}if(!ok)continue;" +
+            "var r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;if(t.length<bl){bl=t.length;best=e;}}" +
+            "if(!best)return '';var tx=((best.innerText||best.value||best.textContent||'')+'').replace(/\\s+/g,' ').trim();" +
+            "try{best.scrollIntoView({block:'center'});}catch(e){}best.click();return best.tagName+':'+tx;}catch(x){return ''}})()")
+    }
+
+    /** visible short labels on the page, for diagnostics */
+    suspend fun labelsDump(): String = js("(function(){try{var els=document.querySelectorAll('a,button,input[type=button],input[type=submit],[role=button]');var o=[];" +
+        "for(var i=0;i<els.length&&o.length<25;i++){var e=els[i];var t=((e.innerText||e.value||e.textContent||'')+'').replace(/\\s+/g,' ').trim();var r=e.getBoundingClientRect();if(t&&t.length<50&&r.width>1&&r.height>1)o.push(t);}return o.join(' | ');}catch(x){return ''}})()")
+
     suspend fun clickSelector(sel: String): Boolean {
         val q = JSONObject.quote(sel)
         return js("(function(){try{var a=document.querySelector(" + q + ");if(a){a.click();return 'ok'}return ''}catch(x){return ''}})()") == "ok"
@@ -493,42 +508,29 @@ return out.join('\n');})()"""
         fun el() = (System.currentTimeMillis() - t0) / 1000
         log("البوابة: أنا على " + web.url().take(90))
         log("مراقبة window.open: " + web.js(OPENJS))
-        val w1 = web.clickText("شاهد وحمل") || web.clickText("شاهد و حمل") || web.clickText("مشاهدة")
-        log("كليك شاهد وحمل (1): " + (if (w1) "اتعمل" else "الزرار مش موجود"))
+        val c1 = web.clickLabel(listOf("شاهد وحمل", "شاهد و حمل"))
+        if (c1.isNotBlank()) log("كليك 1 على عنصر: " + c1.take(60) + " — في صفحة " + web.url().take(70))
+        else log("كليك 1: مفيش عنصر «شاهد وحمل» في صفحة " + web.url().take(80) + " — أزرار الصفحة: " + web.labelsDump().take(200))
         delay(2000)
         drain(web, log, cands)
-        log("الصفحة بعد الكليك الأول: " + web.url().take(110))
-        var state = "0"
+        log("بعد الكليك الأول الصفحة: " + web.url().take(110))
+        // نفضل على صفحة البوابة: العدّاد والزرار الأحمر «مشاهدة وتحميل» هناك. ممنوع رجوع.
         val s1 = System.currentTimeMillis()
+        var redClicked = false
         while (System.currentTimeMillis() - s1 < 60_000L) {
-            state = step(log, "قراءة البوابة", "0") { web.js(GATEJS) }
-            if (state != "0") break
             val sec = (System.currentTimeMillis() - s1) / 1000
-            if (sec % 5L == 0L) log("انتظار البوابة +" + sec + "ث — " + web.url().take(60) + " — " + (if (web.js(HUMANJS) == "1") "تحقق/عدّاد ظاهر، حله لو مطلوب — " else "") + web.js(TXTJS).take(60))
-            delay(1000)
-        }
-        log("انتظار البوابة: " + ((System.currentTimeMillis() - s1) / 1000) + "ث — " + (if (state == "btn") "زرار التحميل ظهر" else if (state == "tok") "توكن اتولد" else "لسه مفيش"))
-        step(log, "رجوع", Unit) { web.back() }
-        delay(1500)
-        log("رجعت لصفحة الفيلم: " + web.url().take(110))
-        val w2 = web.clickText("شاهد وحمل") || web.clickText("شاهد و حمل") || web.clickText("مشاهدة")
-        log("كليك شاهد وحمل (2): " + (if (w2) "اتعمل" else "الزرار مش موجود"))
-        delay(2000)
-        drain(web, log, cands)
-        val s2 = System.currentTimeMillis()
-        var state2 = "0"
-        while (System.currentTimeMillis() - s2 < 60_000L) {
-            state2 = step(log, "قراءة البوابة", "0") { web.js(GATEJS) }
-            if (state2 != "0") break
+            val r = step(log, "الزرار الأحمر", "") { web.clickLabel(listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل")) }
+            if (r.isNotBlank() && !r.contains("سيتم")) {
+                log("كليك الزرار الأحمر بعد " + sec + "ث على عنصر: " + r.take(60))
+                redClicked = true
+                break
+            }
             if (web.hitList().any { Hunt.kind(it).isNotEmpty() }) break
-            val sec2 = (System.currentTimeMillis() - s2) / 1000
-            if (sec2 % 5L == 0L) log("انتظار (2) +" + sec2 + "ث — " + web.url().take(60) + " — " + (if (web.js(HUMANJS) == "1") "تحقق/عدّاد ظاهر — " else "") + web.js(TXTJS).take(60))
+            if (sec % 5L == 0L) log("انتظار صفحة البوابة +" + sec + "ث — " + web.url().take(60) + " — " + (if (web.js(HUMANJS) == "1") "تحقق/عدّاد ظاهر — " else "") + web.js(TXTJS).take(70))
             delay(1000)
         }
-        log("انتظار بعد الكليك التاني: " + ((System.currentTimeMillis() - s2) / 1000) + "ث — " + state2)
-        val w3 = web.clickText("مشاهدة وتحميل") || web.clickText("مشاهدة و تحميل") || web.clickText("مشاهده وتحميل")
-        log("كليك مشاهدة وتحميل: " + (if (w3) "اتعمل" else "الزرار مش موجود"))
-        if (w3) { delay(2500); drain(web, log, cands) }
+        if (!redClicked) log("الزرار الأحمر ما ظهرش خلال 60ث — الصفحة " + web.url().take(90) + " — الأزرار: " + web.labelsDump().take(250))
+        else { delay(2500); drain(web, log, cands); log("بعد الزرار الأحمر الصفحة: " + web.url().take(110)) }
 
         var deadline = System.currentTimeMillis() + 120_000L
         var lastUrl = ""
@@ -548,6 +550,14 @@ return out.join('\n');})()"""
                     log("توكن: " + (if (tok.isBlank()) "مش موجود" else tok.take(40)))
                     if (!pillsDone) { pillsDone = true; step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) } }
                     if (cands.keys.any { kind(it).isNotEmpty() || it.contains("vk.") || it.contains("jetload") }) return
+                }
+            }
+            if (!pillsDone) {
+                val pr = step(log, "قراءة الأزرار", "") { web.js(PILLJS) }
+                if (pr.isNotBlank()) {
+                    pillsDone = true
+                    step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
+                    if (cands.isNotEmpty()) return
                 }
             }
             val bi = step(log, "زرار التحميل", "") { web.js(CDJS) }

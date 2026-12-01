@@ -333,6 +333,36 @@ try{document.addEventListener('copy',function(){try{window.__clip=String(window.
 return 'ok';}catch(e){return 'err'}})()""")
     suspend fun clipLog(): String = js("(function(){try{return window.__clip||''}catch(e){return ''}})()")
 
+    /** الأيقونة جنب 1080p تحت «الجودات (فائق السرعة)» بالتحديد: عنوان القسم ثم الجودة ثم الأيقونة جنبها */
+    suspend fun vkAt1080(): String = js("""(function(){try{
+var out=[];
+function txt(e){return ((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();}
+function attrs(e){var b='';var at=e.attributes||{};for(var i=0;i<at.length;i++){var n=at[i].name,v=at[i].value||'';if(n==='class'||n==='style')continue;if(v.length>140)v=v.slice(0,140);b+=n+'='+v+' ; ';}return b;}
+function hrefOf(e){try{return e.getAttribute('href')||e.getAttribute('data-href')||e.getAttribute('data-clipboard-text')||e.getAttribute('data-copy')||'';}catch(x){return '';}}
+var all=document.querySelectorAll('h1,h2,h3,h4,h5,div,span,p,strong,b,a');
+var heads=[];
+for(var i=0;i<all.length;i++){var t=txt(all[i]);if(t.length<40&&t.indexOf('فائق السرعة')>=0)heads.push(all[i]);}
+out.push('عناوين «فائق السرعة»: '+heads.length);
+for(var h=0;h<heads.length&&h<2;h++){
+var sec=heads[h];for(var up=0;up<4;up++){if(sec.parentElement)sec=sec.parentElement;}
+var pills=sec.querySelectorAll('a,button,div,span,li');
+var found=null;
+for(var p=0;p<pills.length;p++){var pt=txt(pills[p]);if(/1080\s*p/i.test(pt)&&pt.length<12){found=pills[p];break;}}
+if(!found){out.push('قسم '+h+': مفيش زرار 1080p');continue;}
+out.push('قسم '+h+': اخترت 1080p من «فائق السرعة» | <'+found.tagName+'> | '+attrs(found).slice(0,150));
+var cands=[];var inner=found.querySelectorAll('*');
+for(var q=0;q<inner.length&&q<6;q++)cands.push(['جوه الزرار',inner[q]]);
+if(found.nextElementSibling)cands.push(['جنب الزرار',found.nextElementSibling]);
+var par=found.parentElement;
+if(par){var ps=par.children;for(var r=0;r<ps.length&&r<6;r++){if(ps[r]!==found)cands.push(['نفس الصف',ps[r]]);}}
+var anc=null;try{anc=found.closest('a')}catch(x){}
+if(anc&&anc!==found)cands.push(['أبوه a',anc]);
+for(var c=0;c<cands.length;c++){var e=cands[c][1];var hv=hrefOf(e);
+if(/vk\.com\/(doc|video)/.test(hv)){out.push('✓ '+cands[c][0]+' | <'+e.tagName+'> | '+hv.slice(0,200));return out.join('\n');}
+out.push('· '+cands[c][0]+' <'+e.tagName+'> '+attrs(e).slice(0,110));}
+}
+return out.join('\n');}catch(e){return 'err '+e}})()""")
+
     /** شكل أيقونة النسخ وكود الـonclick بتاعها — عشان نعرف إزاي الموقع بيبني اللينك */
     suspend fun copyIconDump(): String = js("""(function(){try{var out=[];var all=document.querySelectorAll('a,button,i,span,img,div,svg');
 for(var i=0;i<all.length&&out.length<6;i++){var e=all[i];var oc='';try{oc=e.getAttribute('onclick')||'';}catch(x){}
@@ -1600,9 +1630,12 @@ return out.join('\n');})()"""
             delay(5000)
         }
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
+        val icon = web.vkAt1080()
+        if (icon.isNotBlank()) log("الأيقونة جنب 1080p في «فائق السرعة»: ⏎ " + icon.take(900))
+        var vkPick = pickAny(icon)
         val vkRaw = web.vkLinks()
-        if (vkRaw.isNotBlank()) log("لينكات vk في أيقونات النسخ (قراءة من الأتريبيوتس، من غير لمس): ⏎ " + vkRaw.take(700))
-        var vkPick = pickVk(vkRaw)
+        if (vkPick.isBlank() && vkRaw.isNotBlank()) log("لينكات vk في أيقونات النسخ (قراءة من الأتريبيوتس، من غير لمس): ⏎ " + vkRaw.take(700))
+        if (vkPick.isBlank()) vkPick = pickVk(vkRaw)
         if (vkPick.isBlank()) {
             log("هوك النسخ (سلبي): " + web.installClipWatch() + " | الفريمات: ⏎ " + web.frameDump().ifBlank { "مفيش فريمات" }.take(400))
             val hunt = web.vkHunt()

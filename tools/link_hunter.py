@@ -146,10 +146,15 @@ def main():
         if not sites:
             print(jid, name, "-> no search sites configured; stays searching")
             continue
+        links = []
+        # مناورة تلقائية: جرّب كل المواقع المفعّلة وادمج النتايج — أعلى جودة تكسب مش أول موقع
         for u, pat in sites:
-            links = hunt_site(u, pat, name, kind, log)
-            if links:
-                break
+            links += hunt_site(u, pat, name, kind, log)
+        seen_u, merged = set(), []
+        for f in sorted(links, key=lambda x: -x["q"]):
+            if f["u"] in seen_u: continue
+            seen_u.add(f["u"]); merged.append(f)
+        links = merged
         state = "found" if links else "failed"
         body = {"fields": {
             "state": {"stringValue": state},

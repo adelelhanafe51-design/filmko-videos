@@ -8,7 +8,8 @@ import { fsToken, fsClient, sealEnc, sealDec, secretMap, sv, iv, strField, intFi
 
 const KIND = process.argv[2];
 const MSG_ID = process.argv[3];
-const AUTO = process.argv[4] === 'auto';   // التهيئة: تأكيد واحد بس، والباقي تلقائي (مسلسل كمان)
+const AUTO = true;   // قرار المستخدم 7:30: تأكيد واحد بس (الكارت) — مفيش كارت ترتيب حلقات تاني للمسلسل؛ كان: process.argv[4] === 'auto'
+// (القديم)    // التهيئة: تأكيد واحد بس، والباقي تلقائي (مسلسل كمان)
 if (!['match', 'confirm', 'status', 'prep'].includes(KIND) || !MSG_ID) {
   say('usage: node support_intake.mjs match|confirm|status|prep <id> [auto]');
   process.exit(1);

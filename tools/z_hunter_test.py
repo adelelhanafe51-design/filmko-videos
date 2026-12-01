@@ -19,7 +19,9 @@ def req(method, url, body=None):
 # pre-clean: leftovers from earlier runs (same z title) so the run is idempotent
 for d in (req("GET", base + "/titles") or {}).get("documents", []):
     if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
-        req("DELETE", base + "/" + d["name"].split("/documents/")[1])
+        path = d["name"].split("/documents/")[1]
+        r = req("DELETE", base + "/" + path)
+        print("pre-clean delete", path, "->", "ok" if r is None else json.dumps(r)[:120])
 for d in (req("GET", base + "/pqueue") or {}).get("documents", []):
     if d.get("fields", {}).get("tmdbId", {}).get("integerValue") == 10378:
         req("DELETE", base + "/" + d["name"].split("/documents/")[1])

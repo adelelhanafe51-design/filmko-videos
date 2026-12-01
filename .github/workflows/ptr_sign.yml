@@ -1,0 +1,58 @@
+name: ptr_sign
+on:
+  push:
+    branches: [ptr-sign]
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: sign pointer for filmko-alt (dry run, verifies against primary pub)
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: |
+          node --input-type=module -e '
+          import crypto from "node:crypto";
+          const sa = JSON.parse(process.env.FIREBASE_SA);
+          const now = Math.floor(Date.now()/1000);
+          const b64 = (b) => Buffer.from(b).toString("base64url");
+          const hdr = b64(JSON.stringify({alg:"RS256",typ:"JWT"}));
+          const pay = b64(JSON.stringify({iss:sa.client_email,scope:"https://www.googleapis.com/auth/datastore",aud:"https://oauth2.googleapis.com/token",iat:now,exp:now+3600}));
+          const sig = crypto.sign("sha256", Buffer.from(hdr+"."+pay), sa.private_key);
+          const tr = await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${hdr}.${pay}.${b64(sig)}`});
+          const tj = await tr.json();
+          if (!tj.access_token) { console.log("AUTH FAIL", JSON.stringify(tj).slice(0,300)); process.exit(1); }
+          const H = { Authorization: "Bearer "+tj.access_token };
+          const base = "https://firestore.googleapis.com/v1/projects/filmko-main/databases/(default)/documents";
+          const gs = await fetch(base+"/secrets/dbptr",{headers:H});
+          const gst = await gs.text();
+          console.log("secrets/dbptr status", gs.status, "len", gst.length);
+          if (!gs.ok) { console.log("BODY", gst.slice(0,400)); process.exit(1); }
+          const priv = JSON.parse(gst).fields?.priv?.stringValue || "";
+          const gc = await fetch(base+"/config/dbptr",{headers:H});
+          const gct = await gc.text();
+          console.log("config/dbptr status", gc.status);
+          const pubDoc = gc.ok ? JSON.parse(gct).fields || {} : {};
+          const pub = pubDoc.pub?.stringValue || "";
+          const ptrUrl = pubDoc.url?.stringValue || "";
+          console.log("has_priv", !!priv, "has_pub", !!pub, "pointer_url", ptrUrl);
+          if (!priv || !pub) { console.log("MISSING KEY MATERIAL: priv="+!!priv+" pub="+!!pub); process.exit(1); }
+          const cfg = { projectId:"filmko-alt", appId:"1:919715041787:android:74c13b64934e36d89b3b5e", apiKey:"AIzaSyBy7otFBjnLrEY0GTDBC1V2RW0GX7HdxhQ", name:"filmko-alt" };
+          const v = Date.now();
+          const canon = `${cfg.projectId}|${cfg.appId}|${cfg.apiKey}|${v}`;
+          const key = crypto.createPrivateKey({ key: Buffer.from(priv,"base64"), format:"der", type:"pkcs8" });
+          const s = crypto.sign("sha256", Buffer.from(canon), { key, dsaEncoding:"der" }).toString("base64");
+          const pubKey = crypto.createPublicKey({ key: Buffer.from(pub,"base64"), format:"der", type:"spki" });
+          const ok = crypto.verify("sha256", Buffer.from(canon), { key: pubKey, dsaEncoding:"der" }, Buffer.from(s,"base64"));
+          console.log("SIG_VERIFY", ok ? "ok" : "FAILED");
+          if (!ok) process.exit(1);
+          const out = JSON.stringify({ ...cfg, v, sig:s }, null, 2);
+          console.log("---POINTER-BEGIN---");
+          console.log(out);
+          console.log("---POINTER-END---");
+          '

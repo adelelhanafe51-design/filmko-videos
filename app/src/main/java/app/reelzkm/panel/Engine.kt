@@ -615,6 +615,39 @@ return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '
         return tapResult(loc)
     }
 
+    /** عدّادات: كام <a> وفيهم كام vk، وكام shadow root وكام iframe */
+    suspend fun vkCounts(): String = js("""(function(){try{
+var a=document.querySelectorAll('a');var n=0;var sample=[];
+for(var i=0;i<a.length;i++){var h='';try{h=a[i].getAttribute('href')||''}catch(e){}if(h.indexOf('vk.com')>=0||h.indexOf('doc')>=0){n++;if(sample.length<3)sample.push(h.slice(0,80));}}
+var sh=0;try{var al=document.querySelectorAll('*');for(var k=0;k<al.length;k++){if(al[k].shadowRoot)sh++;}}catch(e){}
+var fr=document.querySelectorAll('iframe');var same=0;for(var f=0;f<fr.length;f++){try{if(fr[f].contentDocument)same++;}catch(e){}}
+return 'anchors='+a.length+' | فيها vk/doc='+n+' | shadowRoots='+sh+' | iframes='+fr.length+' (نفس الأصل '+same+') | '+document.readyState+(sample.length?(' | أمثلة: '+sample.join(' , ')):'');
+}catch(e){return 'err '+e}})()""")
+
+    /** لكل مجموعة جودات: زرار 1080p، وكل عنصر جوّاه وكل <a> جوّاه بالـhref بتاعه — إثبات فين الـvk */
+    suspend fun pillDeepDump(): String = js("""(function(){try{
+var out=[];
+function txt(e){return ((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim()}
+function cls(e){return ((typeof e.className==='string'?e.className:'')+'')}
+function hr(e){try{return e.getAttribute('href')||'-'}catch(x){return '-'}}
+var groups=['فائق السرعة','عالي السرعة','خارج السرعة'];
+for(var gi=0;gi<groups.length;gi++){
+var heads=document.querySelectorAll('h1,h2,h3,h4,h5,div,span,p,strong,b,a');var head=null;
+for(var i=0;i<heads.length;i++){var t=txt(heads[i]);if(t.length<40&&t.indexOf(groups[gi])>=0){head=heads[i];break;}}
+if(!head){out.push(groups[gi]+': مفيش عنوان');continue;}
+var sec=head;for(var up=0;up<4;up++){if(sec.parentElement)sec=sec.parentElement;}
+var els=sec.querySelectorAll('a,button,div,span,li');var pill=null;var ba=1e18;
+for(var p=0;p<els.length;p++){var e=els[p];if(txt(e).indexOf('1080p')<0)continue;var r=e.getBoundingClientRect();if(r.width<30||r.height<16||r.width>340||r.height>140)continue;var a=r.width*r.height;if(a<ba){ba=a;pill=e;}}
+if(!pill){out.push(groups[gi]+': مفيش زرار 1080p');continue;}
+out.push(groups[gi]+': <'+pill.tagName+'.'+cls(pill).slice(0,20)+'> href='+hr(pill).slice(0,70)+' rect '+Math.round(pill.getBoundingClientRect().width)+'x'+Math.round(pill.getBoundingClientRect().height));
+var ch=pill.querySelectorAll('*');
+for(var c=0;c<ch.length&&c<10;c++){var ce=ch[c];var cr=ce.getBoundingClientRect();
+out.push('  · <'+ce.tagName+'.'+cls(ce).slice(0,18)+'> href='+hr(ce).slice(0,60)+' | "'+txt(ce).slice(0,12)+'" | '+Math.round(cr.width)+'x'+Math.round(cr.height)+' @'+Math.round(cr.left-pill.getBoundingClientRect().left));}
+var as=pill.querySelectorAll('a');
+for(var q=0;q<as.length&&q<5;q++){out.push('  a: href='+hr(as[q]).slice(0,80));}
+}
+return out.join('\n');}catch(e){return 'err '+e}})()""")
+
     /** دوسة على أيقونة النسخ جنب 1080p تحت «الجودات (فائق السرعة)» — بندوّر على أي عنصر نسخ جنب الزرار، ونسجّل كل مرشّح */
     suspend fun longPressCopyIcon(): String {
         val j = """(function(){try{
@@ -639,7 +672,7 @@ cands.sort(function(a,b){return a[0]-b[0];});
 var info='';for(var m=0;m<cands.length&&m<5;m++){var c2=cands[m];info+=c2[1].tagName+'.'+cls(c2[1]).slice(0,24)+' rect '+Math.round(c2[2].left)+','+Math.round(c2[2].top)+','+Math.round(c2[2].width)+'x'+Math.round(c2[2].height)+' | ';}
 var tx,ty,tag;
 if(cands.length&&cands[0][0]<300){var cr2=cands[0][2];tx=cr2.left+cr2.width/2;ty=cr2.top+cr2.height/2;tag=cands[0][1].tagName+'.'+cls(cands[0][1]).slice(0,24);}
-else{tx=pr.right+14;ty=pr.top+pr.height/2;tag='نقطة-يمين-الزرار';}
+else{tx=pr.right-16;ty=pr.top+pr.height/2;tag='نقطة-جوّه-الزرار-يمين';}
 var el=null;try{el=document.elementFromPoint(tx,ty)}catch(e){}
 window.__iconInfo=info+' || تحت النقطة: '+(el?el.tagName+'.'+cls(el).slice(0,24):'?')+' || الزرار: '+((pill.outerHTML||'')+'').slice(0,140);
 return tag+' || rect '+Math.round(pr.left)+','+Math.round(pr.top)+','+Math.round(pr.width)+'x'+Math.round(pr.height)+' || free || over - @'+(tx-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(ty-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
@@ -1695,6 +1728,10 @@ return out.join('\n');})()"""
         }
         if (vkPick.isBlank()) {
             log("مفيش أثر للينك في الـDOM — هدوس على أيقونة النسخ جنب 1080p في «فائق السرعة» وأاخد اللي بيتنسخ")
+            log("عدّادات 1: " + web.vkCounts().take(260))
+            log("جوّه أزرار الجودات: ⏎ " + web.pillDeepDump().take(1100))
+            kotlinx.coroutines.delay(600)
+            log("عدّادات 2 بعد 600ms: " + web.vkCounts().take(260))
             val before = web.clipText()
             val lp = web.longPressCopyIcon()
             log("دوسة على أيقونة النسخ: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(300)))

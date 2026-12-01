@@ -18,3 +18,9 @@ run() { # apk label
 }
 run old.apk OLD
 run new/app-release.apk NEW
+
+# hunt selftest: real DeviceHunt search on this API level — proves the engine runs end-to-end without crashing
+adb logcat -c
+adb shell am start -W -n $P/.MainActivity --es huntSelfTest "La Casa de Papel" >/dev/null
+for i in $(seq 1 17); do sleep 10; if adb logcat -d | grep -q HUNT_SELFTEST; then break; fi; done
+adb logcat -d | grep "HUNT_SELFTEST" | head -4

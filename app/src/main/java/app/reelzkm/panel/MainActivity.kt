@@ -289,6 +289,7 @@ class MainActivity : Activity() {
             scroll?.post { scroll?.smoothScrollTo(0, webHolder.top) }
             val view = w.create()
             webHolder.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            Hunt.onLink = { u -> runOnUiThread { copy("رابط", u) } }
             val all = try { Hunt.run(w, site, names) { s -> log(s) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (t: Throwable) {
                 log("✗ العملية وقفت: " + (t.message ?: "").take(80)); emptyList()
             }

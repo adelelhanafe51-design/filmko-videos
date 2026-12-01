@@ -209,9 +209,11 @@ var r=best.getBoundingClientRect();
 var cov='free';
 try{var top=bd.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
  if(top&&top!==best&&!best.contains(top)&&!top.contains(best)){cov='covered by '+top.tagName+'.'+((top.className||'')+'').slice(0,30)+'#'+(top.id||'');
-  try{top.style.pointerEvents='none';}catch(e){}}}catch(e){}
-if(__CLICK__){best.click();}
-return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+' || css-view '+window.innerWidth+'x'+window.innerHeight+' dpr '+window.devicePixelRatio+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
+  }}catch(e){}
+var ext='';try{if(best.tagName==='A'){var hh=best.getAttribute('href')||'';if(hh.indexOf('http')===0){var uh=new URL(hh).host;if(uh!==location.host&&!/forafile|jetload|vk\\.|vkuser|cimanow|freex2line|filemoon|uqload/i.test(uh))ext=' || external-A '+uh;}}}catch(e){}
+if(ext)cov='external';
+if(__CLICK__&&cov==='free'){best.click();}
+return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+ext+' || css-view '+window.innerWidth+'x'+window.innerHeight+' dpr '+window.devicePixelRatio+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
 }catch(x){return ''}})()""".replace("__L__", arr).replace("__CLICK__", if (doClick) "true" else "false")
     }
 
@@ -272,6 +274,7 @@ return best.tagName+':'+nt(best).slice(0,20)+' || rect '+Math.round(r.left)+','+
 
     private suspend fun tapResult(r: String): String {
         if (r.isBlank()) return ""
+        if (r.contains("|| covered by") || r.contains("|| external")) return r.substringBefore(" @") + " — ما لمستش (مغطّى أو رابط خارجي)"
         val pos = r.substringAfter(" @", "")
         val p = pos.split(",")
         val cx = p.getOrNull(0)?.toDoubleOrNull()
@@ -693,6 +696,7 @@ return out.join('\n');})()"""
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
         val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
         var clicked = false
+        var retries = 0
         val t0 = System.currentTimeMillis()
         val found = LinkedHashSet<String>()
         while (System.currentTimeMillis() - t0 < 40_000L) {
@@ -709,7 +713,8 @@ return out.join('\n');})()"""
             if (sec % 5L == 0L) log("عدّاد $ek +" + sec + "ث — " + txt.take(70))
             if (!clicked && sec >= 3) {
                 val r = web.tapLabel(labels)
-                if (r.isNotBlank() && !r.contains("سيتم")) {
+                if (r.isNotBlank() && r.contains("ما لمستش")) { if (sec % 5L == 0L) log("زرار $ek: " + r.take(110) + " — مستني ويعيد البحث") }
+                else if (r.isNotBlank() && !r.contains("سيتم")) {
                     log("كليك زرار $ek بعد " + sec + "ث: " + r.take(120))
                     clicked = true
                     delay(2500)
@@ -717,7 +722,8 @@ return out.join('\n');})()"""
                     continue
                 }
             }
-            if (clicked && sec % 6L == 0L) {
+            if (clicked && retries < 1 && sec % 8L == 0L) {
+                retries++
                 val r2 = web.clickLabel(labels)
                 if (r2.isNotBlank()) log("إعادة كليك $ek: " + r2.take(80))
             }

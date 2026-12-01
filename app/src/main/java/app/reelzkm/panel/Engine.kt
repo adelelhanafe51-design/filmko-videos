@@ -481,9 +481,7 @@ return out.join('\n');})()"""
 
     /** jetload first; if present only it. Else vk and reva (both when both exist). */
     fun pick(all: List<Found>): List<Found> {
-        val j = all.firstOrNull { it.kind == "jetload" }
-        if (j != null) return listOf(j)
-        return all.take(3)
+        return all.sortedBy { if (it.kind == "jetload") 0 else 1 }.take(2)
     }
 
     private val srvOf = HashMap<String, String>()
@@ -575,7 +573,7 @@ return out.join('\n');})()"""
             log("سيرفرات فيها روابط (بالترتيب): " + order.joinToString(" | "))
             val out = ArrayList<Found>()
             for (sv in order) {
-                if (out.size >= 3) break
+                if (out.size >= 2) break
                 val ents = cands.entries.filter { (srvOf[it.key] ?: curSrv) == sv && !it.key.contains("player.forafile.com") }
                     .sortedWith(compareBy({ if (it.key.lowercase().contains("jetload")) 0 else 1 }, { ordOf[it.key] ?: 9999 })).map { it.key to it.value }
                 log("سيرفر $sv: " + ents.joinToString(" ") { (if (it.second > 0) it.second.toString() + "p" else "?") })

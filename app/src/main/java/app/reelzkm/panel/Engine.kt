@@ -1383,18 +1383,22 @@ return out.join('\n');})()"""
         }
         if (!opened) { log("✗ قسم التحميل ما اتفتحش — مش هلمس سيرفرات (كانت هتروح لتبويب المشاهدة)"); return }
         log("الخطوة 5/6: صف السيرفرات — الأزرار: " + web.labelsDump().take(200))
+        var greenDone = false
         run {
-            val d = bestFromPage(web, log, "قسم التحميل")
+            log("الصفحة الخضرا: مش هلمس أي زرار فيها — هقرا اللينك المكتوب في الصفحة وأاخد أعلى جودة")
+            val d = bestFromPage(web, log, "الصفحة الخضرا")
             if (d.isNotBlank() && valid(d, log)) {
-                pillFound.add(Found(kind(d), d, qOf(d), "من مصدر الصفحة"))
-                log("✓ اللينك اتاخد من مصدر الصفحة من غير أي كليك ولا عداد: " + d.take(100))
-                return
-            }
+                pillFound.add(Found(kind(d), d, qOf(d), "الصفحة الخضرا"))
+                greenDone = true
+                log("✓ اتنسخ لينك الصفحة الخضرا قبل أي لمسة على jetload: " + d.take(100))
+            } else if (d.isNotBlank()) log("اللينك اللي في الصفحة الخضرا ما عدّاش الفحص — هكمل عادي")
         }
-        step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
-        pace(log, 5, "استنى بعد فتح قسم التحميل قبل لمس الجودة")
-        checkAdblock(web, log, "قسم التحميل")
-        step(log, "لمس الجودات", Unit) { pillPhase(web, log) }
+        if (!greenDone) {
+            step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
+            pace(log, 5, "استنى بعد فتح قسم التحميل قبل لمس الجودة")
+            checkAdblock(web, log, "قسم التحميل")
+            step(log, "لمس الجودات", Unit) { pillPhase(web, log) }
+        } else log("مش هلمس أزرار الجودات خالص — اللينك اتاخد من نص الصفحة زي ما طلبت")
         if (pillFound.isNotEmpty()) { log("لقيت لينك من الجودات — بوقف (مفيش حاجة للسيرفرات)"); return }
         val watchUrl = web.url()
         watchU = watchUrl

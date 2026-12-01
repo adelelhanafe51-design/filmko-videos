@@ -54,7 +54,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         w.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
                 val t = (m?.message() ?: "").take(120)
-                if (t.isNotBlank() && consoleSeen < 8) { consoleSeen++; log("console: $t") }
+                if (t.isNotBlank() && consoleSeen < 2) { consoleSeen++; log("console: $t") }
                 return true
             }
 
@@ -503,6 +503,8 @@ return out.join('\n');})()"""
         while (System.currentTimeMillis() - s1 < 60_000L) {
             state = step(log, "قراءة البوابة", "0") { web.js(GATEJS) }
             if (state != "0") break
+            val sec = (System.currentTimeMillis() - s1) / 1000
+            if (sec % 5L == 0L) log("انتظار البوابة +" + sec + "ث — " + web.url().take(60) + " — " + (if (web.js(HUMANJS) == "1") "تحقق/عدّاد ظاهر، حله لو مطلوب — " else "") + web.js(TXTJS).take(60))
             delay(1000)
         }
         log("انتظار البوابة: " + ((System.currentTimeMillis() - s1) / 1000) + "ث — " + (if (state == "btn") "زرار التحميل ظهر" else if (state == "tok") "توكن اتولد" else "لسه مفيش"))
@@ -519,6 +521,8 @@ return out.join('\n');})()"""
             state2 = step(log, "قراءة البوابة", "0") { web.js(GATEJS) }
             if (state2 != "0") break
             if (web.hitList().any { Hunt.kind(it).isNotEmpty() }) break
+            val sec2 = (System.currentTimeMillis() - s2) / 1000
+            if (sec2 % 5L == 0L) log("انتظار (2) +" + sec2 + "ث — " + web.url().take(60) + " — " + (if (web.js(HUMANJS) == "1") "تحقق/عدّاد ظاهر — " else "") + web.js(TXTJS).take(60))
             delay(1000)
         }
         log("انتظار بعد الكليك التاني: " + ((System.currentTimeMillis() - s2) / 1000) + "ث — " + state2)

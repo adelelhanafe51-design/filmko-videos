@@ -681,7 +681,7 @@ return tag+' || rect '+Math.round(pr.left)+','+Math.round(pr.top)+','+Math.round
         val info = js("(function(){try{return window.__iconInfo||''}catch(e){return ''}})()")
         if (info.isNotBlank()) log("مرشّحي أيقونة النسخ: " + info.take(520))
         if (loc.isBlank() || loc.startsWith("NOPILL") || loc.startsWith("ERR")) { log("الأيقونة: " + loc.take(80)); return "" }
-        return tapResult(loc, 0L)
+        return tapResult(loc, 900L)
     }
 
     /** اللي الـWebView شايفه تحت آخر لمسة: النوع والرابط */

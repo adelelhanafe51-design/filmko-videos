@@ -313,6 +313,19 @@ return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '
         return tapResult(js(tabJs))
     }
 
+    /** read-only instrumentation: records who removes/replaces big chunks of the page (no blocking, no change of behaviour) */
+    suspend fun installHook(): String = js("""(function(){try{if(window.__rzh)return 'already';window.__rzh=1;window.__rz=[];
+function rec(k,n){try{var big=false;var t=String(n&&n.nodeName);if(n&&n.nodeType===1){t=n.tagName+'#'+(n.id||'')+'.'+((n.className||'')+'').slice(0,30);big=((n.innerText||'').length>200)||n===document.body||n===document.documentElement;}if(!big)return;
+var st=(new Error().stack||'').split('\n').slice(2,5).join(' <- ');window.__rz.push(k+' '+t+' @'+st.slice(0,230));}catch(e){}}
+var rc=Node.prototype.removeChild;Node.prototype.removeChild=function(c){rec('removeChild',c);return rc.apply(this,arguments);};
+var rp=Node.prototype.replaceChild;Node.prototype.replaceChild=function(n,o){rec('replaceChild',o);return rp.apply(this,arguments);};
+var er=Element.prototype.remove;Element.prototype.remove=function(){rec('remove',this);return er.apply(this,arguments);};
+try{var d=Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML');Object.defineProperty(Element.prototype,'innerHTML',{get:d.get,set:function(v){if(this===document.body||this===document.documentElement||((this.innerText||'').length>200))rec('innerHTML=',this);return d.set.call(this,v);},configurable:true});}catch(e){}
+var dw=document.write;document.write=function(){rec('document.write',document.body);return dw.apply(document,arguments);};
+var ob=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var m=ms[i];if(m.removedNodes&&m.removedNodes.length&&m.target===document.body)window.__rz.push('body-child-removed x'+m.removedNodes.length+' first='+(m.removedNodes[0].nodeName||'')+'#'+(m.removedNodes[0].id||''));}});
+try{ob.observe(document.body,{childList:true});}catch(e){}
+return 'ok';}catch(e){return 'err '+e}})()""")
+
     suspend fun pillDump(): String = js("""(function(){try{var qs=['1080p','720p','480p','360p'];var els=document.querySelectorAll('a,button,div,span,li,label,p');var o=[];
 function nt(e){return ((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();}
 var heads=[];for(var h=0;h<els.length;h++){var ht=nt(els[h]);if(ht.indexOf('الجودات')===0&&ht.length<50){var hr=els[h].getBoundingClientRect();var dd=false;for(var c=0;c<els[h].children.length;c++){if(nt(els[h].children[c])===ht)dd=true;}if(!dd)heads.push([hr.top+window.pageYOffset,ht]);}}
@@ -845,8 +858,8 @@ return out.join('\n');})()"""
     }
 
     private suspend fun diag(web: Web, log: (String) -> Unit, tag: String) {
-        val d = web.js("(function(){try{var b=(document.body&&document.body.innerText||'').replace(/\\s+/g,' ');return 'url='+location.href.slice(0,80)+' | title='+(document.title||'').slice(0,40)+' | ready='+document.readyState+' | bodyLen='+b.length+' | a/button/li='+document.querySelectorAll('a,button,li').length+' | iframes='+document.querySelectorAll('iframe').length+' | text='+b.slice(0,120)}catch(e){return 'err '+e}})()")
-        log("تشخيص ($tag): " + d.take(330) + " | أزرار: " + web.labelsDump().take(120))
+        val d = web.js("(function(){try{var b=(document.body&&document.body.innerText||'').replace(/\\s+/g,' ');return 'url='+location.href.slice(0,80)+' | title='+(document.title||'').slice(0,40)+' | ready='+document.readyState+' | bodyLen='+b.length+' | a/button/li='+document.querySelectorAll('a,button,li').length+' | iframes='+document.querySelectorAll('iframe').length+' | text='+b.slice(0,120)+' | bodyKids='+Array.prototype.slice.call(document.body.children).slice(0,8).map(function(c){return c.tagName+'#'+(c.id||'')+'.'+((c.className||'')+'').toString().slice(0,18)+'['+(c.innerText||'').length+']'}).join(',')+' | big='+Array.prototype.slice.call(document.querySelectorAll('body *')).filter(function(e){var cs=getComputedStyle(e);if(cs.position!=='fixed'&&cs.position!=='absolute')return false;var r=e.getBoundingClientRect();return r.width>window.innerWidth*0.6&&r.height>window.innerHeight*0.3}).slice(0,3).map(function(e){return e.tagName+'#'+(e.id||'')+'.'+((e.className||'')+'').toString().slice(0,18)+' txt'+(e.innerText||'').length+' bg='+getComputedStyle(e).backgroundImage.slice(0,40)}).join(';')+' | shadow='+Array.prototype.slice.call(document.querySelectorAll('*')).filter(function(e){return !!e.shadowRoot}).length+' | canv='+document.querySelectorAll('canvas').length+' | hook='+((window.__rz||[]).slice(0,6).join(' ## '))}catch(e){return 'err '+e}})()")
+        log("تشخيص ($tag): " + d.take(1100) + " | أزرار: " + web.labelsDump().take(120))
     }
 
     private suspend fun pace(log: (String) -> Unit, sec: Int, before: String) {
@@ -909,6 +922,7 @@ return out.join('\n');})()"""
             log("صفحة المشاهدة جاهزة (readyState=complete، نوافذ الإعلان مقفولة: " + web.popupsClosed + "/" + web.popupsOpened + ") — بستنى 5ث كاملة قبل الكليك")
             val extra = (0..2500).random().toLong()
             delay(5000L + extra)
+            log("هوك المراقبة (قراءة بس): " + web.installHook())
             log("عدّت 5ث من جاهزية الصفحة (" + (System.currentTimeMillis() - T) + "ms) — هكلك «تحميل» دلوقتي")
         }
         var opened = false
@@ -921,8 +935,10 @@ return out.join('\n');})()"""
             // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL
             val tp = System.currentTimeMillis()
             log("لمست «تحميل» (محاولة $attempt) — براقب ظهور نافذة الإعلان أو الجدار")
+            var lastU = web.url()
             while (System.currentTimeMillis() - tp < 14_000L && web.popupsOpened == po0) {
                 delay(500)
+                val cu = web.url(); if (cu != lastU) { log("⚠ رابط التاب الرئيسي اتغير بعد " + (System.currentTimeMillis() - tp) + "ms: " + cu.take(90)); lastU = cu }
                 val wt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'1':'0'}catch(e){return '0'}})()")
                 if (wt == "1") { wall = true; log("⛔ الجدار ظهر بعد " + (System.currentTimeMillis() - tp) + "ms من لمس «تحميل» وقبل أي نافذة إعلان (نوافذ اتفتحت " + web.popupsOpened + ") — وقفت"); return }
             }
@@ -930,7 +946,11 @@ return out.join('\n');})()"""
             if (web.popupsOpened > po0) {
                 log("الموقع فتح " + (web.popupsOpened - po0) + " نافذة إعلان — بستنى تتقفل")
                 val tq = System.currentTimeMillis()
-                while (System.currentTimeMillis() - tq < 20_000L && web.popupsClosed < web.popupsOpened) delay(500)
+                var lu2 = web.url()
+                while (System.currentTimeMillis() - tq < 28_000L && web.popupsClosed < web.popupsOpened) {
+                    delay(500)
+                    val cu = web.url(); if (cu != lu2) { log("⚠ رابط التاب الرئيسي اتغير والإعلان مفتوح (+" + (System.currentTimeMillis() - tq) + "ms): " + cu.take(90)); lu2 = cu; diag(web, log, "عند تغيير الرابط") }
+                }
                 delay(1000)
                 if (web.url().substringBefore("#") != w0.substringBefore("#")) { log("برجّع الصفحة المحفوظة (من غير رجوع): " + w0.take(80)); web.load(w0, 2500, 30000) }
                 else log("رجعت على صفحة المشاهدة المحفوظة")

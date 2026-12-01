@@ -181,6 +181,18 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         try { if (android.os.Build.VERSION.SDK_INT >= 29) s.forceDark = WebSettings.FORCE_DARK_OFF } catch (_: Throwable) {}
     }
 
+    /** قدرات المتصفح الكامل بتتفعّل على الصفحة الخضرا بس */
+    fun greenBoost(log: (String) -> Unit) {
+        try {
+            val w = wv ?: return
+            fullSettings(w.settings)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+            w.settings.javaScriptCanOpenWindowsAutomatically = true
+            log("الصفحة الخضرا: فعّلت قدرات المتصفح الكامل عليها بس — نوافذ متعددة، كوكيز طرف تالت، DOM storage، جافاسكريبت كامل، ميديا، زووم. مفيش أي حاجة متشالة من الصفحة (كوكيز وتوكن وهيدرز زي ما هي).")
+        } catch (_: Throwable) {}
+    }
+
+
     private var popupDialog: android.app.Dialog? = null
     @Volatile private var popupLoaded = false
     private var popupTitle: android.widget.TextView? = null
@@ -1219,17 +1231,6 @@ return out.join('\n');})()"""
         val best = ranked.firstOrNull() ?: return ""
         log("أعلى جودة في الصفحة: " + best.second + "p — " + best.first.take(100))
         return best.first
-    }
-
-    /** قدرات المتصفح الكامل بتتفعّل على الصفحة الخضرا بس */
-    fun greenBoost(log: (String) -> Unit) {
-        try {
-            val w = wv ?: return
-            fullSettings(w.settings)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
-            w.settings.javaScriptCanOpenWindowsAutomatically = true
-            log("الصفحة الخضرا: فعّلت قدرات المتصفح الكامل عليها بس — نوافذ متعددة، كوكيز طرف تالت، DOM storage، جافاسكريبت كامل، ميديا، زووم. مفيش أي حاجة متشالة من الصفحة (كوكيز وتوكن وهيدرز زي ما هي).")
-        } catch (_: Throwable) {}
     }
 
     /** اللينك المكتوب في الصفحة: بيتقري كل 1.5ث من غير أي كليك، لحد 30ث */

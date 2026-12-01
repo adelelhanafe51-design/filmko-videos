@@ -1,0 +1,33 @@
+name: smoke-apk
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "build-apk run id holding the new APK artifact"
+        required: true
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: filmko-apk
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: new
+      - name: previous release apk (baseline for comparison)
+        run: curl -sL -o old.apk https://github.com/maser0000000-cell/filmko-videos/releases/download/app-latest/filmko.apk && ls -l old.apk new/app-release.apk
+      - name: enable kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          target: default
+          profile: Nexus 5
+          ram-size: 1536M
+          disable-animations: true
+          script: bash ci_smoke.sh

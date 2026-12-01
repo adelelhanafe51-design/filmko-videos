@@ -39,6 +39,8 @@ for(var i=0;i<els.length;i++){var e=els[i];var cs;try{cs=window.getComputedStyle
  out.push(d);if(out.length>=3)break;}
 return out.join(' ## ');}catch(x){return ''}})()"""
 
+val AD_HOSTS = listOf("doubleclick", "googlesyndication", "googleadservices", "adservice", "popads", "popcash", "propeller", "adsterra", "exoclick", "clickadu", "adcash", "onclicka", "trafficjunky", "1xbet", "1xlite", "betwinner", "melbet", "mostbet", "pinup", "adnxs", "taboola", "outbrain", "juicyads", "hilltopads", "richads", "monetag", "admaven", "popunder", "bet365", "linebet")
+
 class Found(val kind: String, val url: String, val q: Int)
 
 /** Real Android WebView session: the site's own gate only passes inside a real WebView on the phone. */
@@ -48,7 +50,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     private var finished: CompletableDeferred<Unit>? = null
     private var consoleSeen = 0
 
-    private val adHosts = listOf("doubleclick", "googlesyndication", "googleadservices", "adservice", "popads", "popcash", "propeller", "adsterra", "exoclick", "clickadu", "adcash", "onclicka", "trafficjunky", "1xbet", "1xlite", "betwinner", "melbet", "mostbet", "pinup", "adnxs", "taboola", "outbrain", "juicyads", "hilltopads", "richads", "monetag", "admaven", "popunder", "bet365", "linebet")
+    private val adHosts = AD_HOSTS
     private val okHosts = mutableListOf("cimanow", "cimamix", "freex2line", "redirectingfree", "href.li", "jetload", "vk.com", "vk.ru", "vkuser", "vkvideo", "cimanowtv", "cloudflare")
     private val blockedSeen = HashSet<String>()
     fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
@@ -396,6 +398,7 @@ return out.join('\n');})()"""
             host.contains("jetload") && low.contains(".mp4") -> "jetload"
             host.contains("vkuserphoto") -> "vk"
             host.contains("cimanowtv") && low.contains(".mp4") -> "reva"
+            low.contains(".mp4") && AD_HOSTS.none { host.contains(it) } -> "direct"
             else -> ""
         }
     }
@@ -463,7 +466,9 @@ return out.join('\n');})()"""
     fun pick(all: List<Found>): List<Found> {
         val j = all.firstOrNull { it.kind == "jetload" }
         if (j != null) return listOf(j)
-        return all.filter { it.kind == "vk" || it.kind == "reva" }
+        val vr = all.filter { it.kind == "vk" || it.kind == "reva" }
+        if (vr.isNotEmpty()) return vr
+        return all.filter { it.kind == "direct" }.take(2)
     }
 
     private suspend fun <T> step(log: (String) -> Unit, name: String, def: T, block: suspend () -> T): T = try {
@@ -660,6 +665,32 @@ return out.join('\n');})()"""
         for (u in harvest(web.html())) if (!cands.containsKey(u)) cands[u] = 0
     }
 
+    private val SERVERS = listOf("Filemoon", "Forafile", "Cima Now", "Upload", "VK", "OK", "Save Files")
+    private val RED = listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل")
+
+    /** after the red button: the watch page (server row), then the download tab (quality pills) — same tab, no back */
+    private suspend fun afterRed(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
+        log("بعد الزرار الأحمر: " + web.url().take(90) + " — أزرار: " + web.labelsDump().take(160))
+        for (name in SERVERS) {
+            cleanAds(web, log)
+            val before = web.hitList().toSet()
+            val r = step(log, "سيرفر $name", "") { web.tapLabel(listOf(name)) }
+            if (r.isBlank()) { log("سيرفر $name: مفيش زرار بالاسم ده"); continue }
+            log("سيرفر $name: لمس " + r.take(110))
+            delay(4000)
+            drain(web, log, cands)
+            val kinds = LinkedHashSet<String>()
+            for (x in web.hitList()) if (!before.contains(x) && kind(x).isNotEmpty()) { kinds.add(kind(x)); if (!cands.containsKey(x)) cands[x] = 0 }
+            for (x in harvest(web.html())) if (kind(x).isNotEmpty()) { kinds.add(kind(x)); if (!cands.containsKey(x)) cands[x] = 0 }
+            log("سيرفر $name طلع: " + (if (kinds.isEmpty()) "لا ملف مباشر" else kinds.joinToString(",")) + " — الصفحة " + web.url().take(60))
+        }
+        val tab = step(log, "تبويب التحميل", "") { web.tapLabel(listOf("التحميل")) }
+        log("تبويب التحميل: " + (if (tab.isBlank()) "مش لاقيه" else tab.take(110)))
+        delay(2500)
+        cleanAds(web, log)
+        step(log, "قراءة الأزرار", Unit) { pills(web, log, cands) }
+    }
+
     private suspend fun gate(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
         val t0 = System.currentTimeMillis()
         fun el() = (System.currentTimeMillis() - t0) / 1000
@@ -692,7 +723,7 @@ return out.join('\n');})()"""
         while (System.currentTimeMillis() - s1 < 20_000L) {
             val sec = (System.currentTimeMillis() - s1) / 1000
             cleanAds(web, log)
-            val r = step(log, "الزرار الأحمر", "") { web.tapLabel(listOf("مشاهدة وتحميل", "مشاهدة و تحميل", "مشاهده وتحميل", "مشاهدة والتحميل")) }
+            val r = step(log, "الزرار الأحمر", "") { web.tapLabel(RED) }
             if (r.isNotBlank() && !r.contains("سيتم")) {
                 log("كليك (لمس) الزرار الأحمر بعد " + sec + "ث: " + r.take(170))
                 redClicked = true
@@ -703,13 +734,18 @@ return out.join('\n');})()"""
             delay(1000)
         }
         if (!redClicked) log("الزرار الأحمر ما ظهرش خلال 20ث (على صفحة البوابة نفسها) — الصفحة " + web.url().take(90) + " — الأزرار: " + web.labelsDump().take(250))
-        else { delay(2500); drain(web, log, cands); log("بعد الزرار الأحمر الصفحة: " + web.url().take(110)) }
+        else {
+            delay(3000); drain(web, log, cands)
+            step(log, "السيرفرات", Unit) { afterRed(web, log, cands) }
+            return
+        }
 
         var deadline = System.currentTimeMillis() + 120_000L
         var lastUrl = ""
         var clicks = 0
         var fails = 0
         var humanLogged = false
+        var redTaps = 0
         var pillsDone = false
         var lastDirect = ""
         while (System.currentTimeMillis() < deadline) {
@@ -734,6 +770,16 @@ return out.join('\n');})()"""
                 }
             }
             cleanAds(web, log)
+            if (redTaps < 3) {
+                val rb = step(log, "الزرار الأحمر", "") { web.tapLabel(RED) }
+                if (rb.isNotBlank() && !rb.contains("سيتم")) {
+                    redTaps++
+                    log("كليك (لمس) الزرار الأحمر (حلقة رئيسية): " + rb.take(170))
+                    delay(3000); drain(web, log, cands)
+                    step(log, "السيرفرات", Unit) { afterRed(web, log, cands) }
+                    return
+                }
+            }
             val bi = step(log, "زرار التحميل", "") { web.js(CDJS) }
             if (bi.isBlank() && web.js(HUMANJS) == "1") {
                 if (!humanLogged) {
@@ -750,9 +796,9 @@ return out.join('\n');})()"""
                 val blocked = p.getOrNull(2).orEmpty() == "1"
                 val cd = p.getOrNull(3).orEmpty().toIntOrNull() ?: 0
                 val httpHref = href.startsWith("http")
-                if (blocked || !httpHref || cd > 0) {
-                    log("الزرار مش جاهز (عدّاد ${cd}ث) — بستنى")
-                    delay(minOf(maxOf(cd, 2), 15) * 1000L)
+                if (blocked || !httpHref) {
+                    log("downloadbtn موجود بس href مش http أو مقفول — مش بستنى عدّاد، بدور على الزرار الأحمر")
+                    delay(1500)
                     continue
                 }
                 if (href != lastDirect) {

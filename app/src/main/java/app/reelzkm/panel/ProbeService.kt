@@ -175,7 +175,7 @@ return 'hook ok focus='+document.hasFocus();}catch(e){return 'hook err'}})()"""
         if (slug.startsWith("http")) {
             w.loadUrl(slug)
             delay(7000)
-            log("فيلم: " + w.url.take(110))
+            log("فيلم: " + (w.url ?: "").take(110))
             log("  هوك: " + js(w, hook))
             log("  فيه 1080؟ " + js(w, "String((document.documentElement.outerHTML.match(/1080/g)||[]).length)"))
             val dl = js(w, """(function(){try{var a=document.querySelectorAll('a');for(var i=0;i<a.length;i++){var t=(a[i].innerText||'').replace(/\s+/g,' ').trim();if(t.indexOf('شاهد وحمل')>=0||t.indexOf('تحميل')>=0)return a[i].href;}return '';}catch(e){return ''}})()""")
@@ -183,7 +183,7 @@ return 'hook ok focus='+document.hasFocus();}catch(e){return 'hook err'}})()"""
             if (dl.startsWith("http")) {
                 w.loadUrl(dl)
                 delay(9000)
-                log("بعد التحميل: " + w.url.take(120))
+                log("بعد التحميل: " + (w.url ?: "").take(120))
                 log("  هوك: " + js(w, hook))
                 log("  فيه 1080؟ " + js(w, "String((document.documentElement.outerHTML.match(/1080/g)||[]).length)"))
                 log("  أول 300 حرف: " + js(w, "(document.body?document.body.innerText:'').replace(/\\s+/g,' ').slice(0,300)"))
@@ -192,7 +192,7 @@ return 'hook ok focus='+document.hasFocus();}catch(e){return 'hook err'}})()"""
                     val clicked = js(w, """(function(){try{var els=document.querySelectorAll('a,button');for(var i=0;i<els.length;i++){var t=(els[i].innerText||'').replace(/\s+/g,' ').trim();if(/^(تحميل|متابعة|استمرار|اضغط هنا|تخطي|تجاوز|Download)$/i.test(t)){els[i].click();return t;}}return '';}catch(e){return ''}})()""")
                     log("  دوست: " + clicked)
                     delay(8000)
-                    log("  بعد الدوسة: " + w.url.take(120) + " — 1080؟ " + js(w, "String((document.documentElement.outerHTML.match(/1080/g)||[]).length)"))
+                    log("  بعد الدوسة: " + (w.url ?: "").take(120) + " — 1080؟ " + js(w, "String((document.documentElement.outerHTML.match(/1080/g)||[]).length)"))
                 }
             }
         }

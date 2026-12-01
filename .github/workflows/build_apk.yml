@@ -36,6 +36,32 @@ jobs:
           printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/rel.jks"
           printf '%s' "$SEAL" > "$RUNNER_TEMP/seal.key"
           ls -la "$RUNNER_TEMP/rel.jks" | awk '{print "keystore bytes", $5}'
+      - name: compatibility scan (regex flags, lookbehind, API-gated imports)
+        run: |
+          python3 - <<'PYSCAN'
+          import re, glob, sys
+          files = glob.glob("src/app/src/main/java/**/*.kt", recursive=True)
+          bad = []
+          risky = ["java.time", "java.util.Base64", "java.util.stream", "java.nio.file", "java.util.Optional", "java.util.function"]
+          for f in files:
+              src = open(f).read()
+              for ln in src.splitlines():
+                  ls = ln.strip()
+                  if ls.startswith("import "):
+                      for r in risky:
+                          if r in ls: bad.append(f"{f}: risky import {r}")
+              for m in re.finditer(r'Regex\(\s*(?:"""([^"]*)"""|"((?:[^"\\]|\\.)*)")', src):
+                  pat = m.group(1) or m.group(2) or ""
+                  if re.search(r'\(\?[a-zA-Z]+\)', pat): bad.append(f"{f}: embedded regex flag in {pat[:40]!r} (unsupported on Android < 10 ICU)")
+                  if "(?<" in pat: bad.append(f"{f}: lookbehind in {pat[:40]!r} (unsupported on Android ICU)")
+              for m in re.finditer(r'Pattern\.compile\("((?:[^"\\]|\\.)*)"', src):
+                  pat = m.group(1)
+                  if re.search(r'\(\?[a-zA-Z]+\)', pat): bad.append(f"{f}: embedded regex flag (Pattern) in {pat[:40]!r}")
+                  if "(?<" in pat: bad.append(f"{f}: lookbehind (Pattern) in {pat[:40]!r}")
+          if bad:
+              print("COMPAT GATE FAILED:"); [print(" -", b) for b in bad]; sys.exit(1)
+          print(f"compat scan ok: {len(files)} kotlin files clean")
+          PYSCAN
       - name: build release
         working-directory: src
         env:

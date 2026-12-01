@@ -15,7 +15,7 @@ new = {
     'latestName': {'stringValue': '2.8.18'},
     'minCode': {'integerValue': '102'},
     'apkSize': {'integerValue': '7349402'},
-    'apkSha256': {'stringValue': '64c35daed902d2b4009bf5d0b89c86473741abe53625f2a8343b757a5e'},
+    'apkSha256': {'stringValue': '64c35daed902d2b4009bf5d0b89c86473741abe53625f2a8342f3d434b757a5e'},
     'certSha256': {'stringValue': PIN},
     'notesAr': {'stringValue': 'تنظيم اللوحة: «التشغيل والصيانة» و«الدخول والاستعادة»، والمزودين الواقفين بره القائمة، ووصف واضح لكل جزء.'},
 }

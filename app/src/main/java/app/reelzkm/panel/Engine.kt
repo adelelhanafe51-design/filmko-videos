@@ -40,6 +40,19 @@ window.__wallScan=function(){try{
 if(!window.__wallMo){try{window.__wallMo=new MutationObserver(function(){try{window.__wallScan();}catch(e){}});window.__wallMo.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}
 window.__wallScan();return 'ok';}catch(e){return 'err'}})()"""
 
+private val CLICKABLESJS = """(function(){try{var o=[];var els=document.querySelectorAll('a,button,[onclick],[role=button],input[type=button],input[type=submit],h1,h2,h3,div[class*=btn],span[class*=btn],div[class*=download]');
+for(var i=0;i<els.length&&i<60;i++){var e=els[i];var r=e.getBoundingClientRect();if(r.width<8||r.height<8)continue;
+var t=((e.innerText||e.textContent||'')+'').replace(/\\s+/g,' ').trim().slice(0,40);
+o.push(e.tagName+'#'+(e.id||'')+'.'+((typeof e.className==='string'?e.className:'')+'').slice(0,30)+' | '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' | "'+t+'" | onclick='+((e.getAttribute('onclick')||'-')+'').slice(0,50)+' | href='+((e.getAttribute('href')||'-')+'').slice(0,60));}
+return o.join('\n');}catch(e){return ''}})()"""
+
+private val CLICKWATCHJS = """(function(){try{if(window.__cw)return 'already';window.__cw=1;window.__mut=[];
+var mo=new MutationObserver(function(ms){try{for(var i=0;i<ms.length;i++){var m=ms[i];
+ if(m.addedNodes){for(var j=0;j<m.addedNodes.length&&window.__mut.length<40;j++){var x=m.addedNodes[j];if(x.nodeType===1){window.__mut.push('+'+x.tagName+'#'+(x.id||'')+'.'+((typeof x.className==='string'?x.className:'')+'').slice(0,20)+' "'+((x.innerText||'')+'').replace(/\\s+/g,' ').slice(0,40)+'"');}}}
+ if(m.type==='attributes'&&window.__mut.length<40)window.__mut.push('~'+m.attributeName+' على '+m.target.tagName+'#'+(m.target.id||''));}}catch(e){}});
+mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['href','disabled','class','style']});
+return 'ok';}catch(e){return 'err'}})()"""
+
 private val SNAPJS = """(function(){var t0=(window.performance&&performance.now)?performance.now():Date.now();var o={url:location.href,html:'',text:'',links:[],ms:0};
 try{o.html=(document.documentElement.outerHTML||'').slice(0,400000)}catch(e){}
 try{o.text=((document.body&&document.body.innerText)||'').slice(0,40000)}catch(e){}
@@ -78,7 +91,12 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     private var consoleSeen = 0
 
     private val adHosts = AD_HOSTS
-    private val okHosts = mutableListOf("cimanow", "cimamix", "freex2line", "redirectingfree", "href.li", "jetload", "vk.com", "vk.ru", "vkuser", "vkvideo", "cimanowtv", "cloudflare")
+    private val okHosts = mutableListOf(
+        "cimanow", "cimamix", "freex2line", "redirectingfree", "href.li", "cimanowtv", "cloudflare",
+        "jetload", "forafile", "filemoon", "uqload", "ok.ru", "savefile", "savefiles", "reva", "dood",
+        "streamtape", "voe", "mixdrop", "mp4upload", "vidhide", "upstream", "upload", "vidsrc",
+        "vk.com", "vk.ru", "vkuser", "vkvideo", "userapi.com"
+    )
     private val blockedSeen = HashSet<String>()
     @Volatile var allowNav = false
     @Volatile var blockAds = true
@@ -312,8 +330,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
                 val u = try { req?.url?.toString() ?: "" } catch (_: Throwable) { "" }
                 val host = try { req?.url?.host?.lowercase() ?: "" } catch (_: Throwable) { "" }
-                if (host.isNotBlank() && (isAd(host) || (strictAds && !isOk(host)))) {
-                    if (blockedHosts.add(host) && blockedHosts.size <= 12) log((if (strictAds) "حجب مشدد (خطوة التحميل): " else "حجب طلب إعلان: ") + host)
+                if (host.isNotBlank() && isAd(host)) {
+                    if (blockedHosts.add(host) && blockedHosts.size <= 12) log("حجب طلب إعلان (مشدد): " + host)
                     return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
                 }
                 if (u.isNotBlank()) {
@@ -451,6 +469,29 @@ return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '
 }catch(x){return ''}})()"""
         return tapResult(js(tabJs.replace("__SNAP__", SNAPJS)))
     }
+
+    /** زرار التحميل الحقيقي: العنصر اللي id/class بتاعه بيقول download/btn/dl — بيتقرا من الصفحة نفسها */
+    suspend fun tapDownloadish(): String {
+        val js2 = """(function(){try{var best=null,ba=0;
+var els=document.querySelectorAll('a,button,div,span,li,input');
+for(var i=0;i<els.length;i++){var e=els[i];var s=((e.id||'')+' '+((typeof e.className==='string'?e.className:'')+'')).toLowerCase();
+ if(!/download|btn|getlink|dl-|ready|submit/.test(s))continue;
+ var r=e.getBoundingClientRect();if(r.width<20||r.height<12)continue;
+ var a=r.width*r.height;if(best===null||a<ba){best=e;ba=a;}}
+if(!best)return '';
+try{best.scrollIntoView({block:'center'});}catch(e){}
+var r=best.getBoundingClientRect();
+return best.tagName+'#'+(best.id||'')+'.'+((typeof best.className==='string'?best.className:'')+'').slice(0,30)+' || "'+((best.innerText||'')+'').replace(/\\s+/g,' ').trim().slice(0,40)+'" || '+Math.round(r.width)+'x'+Math.round(r.height)+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
+}catch(x){return ''}})()"""
+        return tapResult(js(js2))
+    }
+
+    /** كل حاجة قابلة للضغط في الصفحة بعنوانها وهندستها — عشان نعرف الزرار الحقيقي مش بالاسم بس */
+    suspend fun clickables(): String = js(CLICKABLESJS)
+
+    /** نسجّل اللي الكليك عملّه فعلاً: أي نود اتضاف، أي أتريبيوت اتغير */
+    suspend fun installClickWatch(): String = js(CLICKWATCHJS)
+    suspend fun clickLog(): String = js("(function(){try{return (window.__mut||[]).join(' ⏎ ')}catch(e){return ''}})()")
 
     /** مراقب الجدار: يسجّل كل ظهور بوقته ويخفي العنصر بصرياً (اللوج بيفضل يقول الحقيقة) */
     suspend fun installWallWatch(): String = js(WALLJS)
@@ -812,6 +853,7 @@ return out.join('\n');})()"""
         try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
         srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; wall = false; refreshes = 0; reentries = 0; filmU = ""; lastWallLogged = 0; curSrv = "السيرفر الأول"
         web.strictAds = true
+        webRef = web
         copiedLinks.clear(); tapAt = 0
         log("حجب مشدد على الموقع كله: كل طلب مش من دومينات الموقع بيتمنع، وكل نافذة زيادة بتتمنع، والجدار بيتسجّل كل مرة ويختبي بصرياً")
         web.clearSiteData()
@@ -933,9 +975,12 @@ return out.join('\n');})()"""
         val before = web.hitList().toSet()
         val h0 = if (doLoad) web.load(u, 2000, 30000) else web.html()
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
+        log("مراقب الكليك: " + web.installClickWatch())
+        log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))
         val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
         var clicked = false
         var retries = 0
+        var dlTried = false
         val t0 = System.currentTimeMillis()
         val found = LinkedHashSet<String>()
         while (System.currentTimeMillis() - t0 < 40_000L) {
@@ -959,6 +1004,8 @@ return out.join('\n');})()"""
                     log("كليك زرار $ek بعد " + sec + "ث: " + r.take(120))
                     clicked = true
                     delay(2500)
+                    log("اللي الكليك عملّه: " + web.clickLog().take(400))
+                    log("طلبات جديدة بعد الكليك: " + (web.hitList().size - before.size) + " — نوافذ: " + web.popupsOpened)
                     drain(web, log, HashMap())
                     continue
                 }
@@ -967,6 +1014,12 @@ return out.join('\n');})()"""
                 retries++
                 val r2 = web.clickLabel(labels)
                 if (r2.isNotBlank()) log("إعادة كليك $ek: " + r2.take(80))
+            }
+            if (sec >= 12L && !dlTried) {
+                dlTried = true
+                val r3 = web.tapDownloadish()
+                log("لمسة زرار التحميل الحقيقي (id/class فيه download): " + (if (r3.isBlank()) "مفيش عنصر بالشكل ده" else r3.take(160)))
+                if (r3.isNotBlank()) { delay(2500); log("اللي اللمسة عملتها: " + web.clickLog().take(300)) }
             }
             delay(1000)
         }
@@ -1011,6 +1064,7 @@ return out.join('\n');})()"""
     private var reentries = 0
     private var lastWallLogged = 0
     private var tapAt = 0L
+    private var webRef: Web? = null
     private val copiedLinks = HashSet<String>()
     /** نسخ تلقائي لأول ما الرابط يتأكد */
     var onLink: (String) -> Unit = {}
@@ -1311,14 +1365,18 @@ return out.join('\n');})()"""
         val adh = AD_HOSTS.any { host.contains(it) }
         val path = try { URL(u).path.lowercase() } catch (_: Throwable) { "" }
         val vid = path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".webm") || path.endsWith(".mkv")
-        val pr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Net.probe(u) }
+        val ref = try { webRef?.url() ?: "" } catch (_: Throwable) { "" }
+        val ck = try { if (ref.isBlank()) "" else (android.webkit.CookieManager.getInstance().getCookie(ref) ?: "") } catch (_: Throwable) { "" }
+        val pr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Net.probe(u, ref, ck) }
         val code = pr.substringBefore("|").toIntOrNull() ?: 0
         val ct = pr.split("|").getOrElse(1) { "" }.lowercase()
         val total = Regex("/(\\d+)").find(pr.split("|").getOrElse(2) { "" })?.groupValues?.get(1)?.toLongOrNull()
             ?: pr.split("|").getOrElse(2) { "" }.trim().toLongOrNull()
         val small = total != null && total > 2 && total < 20_000_000L && kind(u) == "direct"
         if (total != null) log("حجم الملف: " + (total / 1_000_000) + " MB")
-        val bad = adh || small || (!vid && !ct.startsWith("video/")) || ct.startsWith("text/") || ct.contains("html") || ct.contains("json") || code == 404 || code == 410
+        val forb = code == 403 || code == 401
+        val bad = adh || small || (!forb && ((!vid && !ct.startsWith("video/")) || ct.startsWith("text/") || ct.contains("html") || ct.contains("json"))) || code == 404 || code == 410
+        if (forb && !adh && !small) log("السيرفر رد " + code + " على الفحص بطلب من غير جلسة — مش معناها إن اللينك ميت، هسيبه للمتصفح")
         if (!bad) autoCopy(u, log)
         log("فحص الرابط: host=" + host + " | مسار " + (if (vid) "ملف فيديو" else "مش ملف فيديو") + " | رد=" + (if (pr.isBlank()) "ما اتفحصش" else pr.take(80)) + " ⇒ " + (if (bad) "مرفوض" else if (code in 200..206) "سليم" else "مقبول (السيرفر ما سمحش بالفحص)"))
         return !bad

@@ -117,6 +117,7 @@ def main():
     for v in sites_doc.get("fields", {}).get("sites", {}).get("arrayValue", {}).get("values", []):
         f = v.get("mapValue", {}).get("fields", {})
         u = f.get("u", {}).get("stringValue", "")
+        if f.get("on", {}).get("booleanValue", True) is False: continue   # المستخدم وقّف الموقع ده
         if u: sites.append((u, f.get("pat", {}).get("stringValue", "")))
     jobs = json.load(urllib.request.urlopen(urllib.request.Request(base + "/prepjobs", headers=H)))
     for doc in jobs.get("documents", []):

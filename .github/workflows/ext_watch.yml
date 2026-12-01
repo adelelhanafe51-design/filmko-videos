@@ -1,7 +1,7 @@
 name: ext-watch
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "17 * * * *"   # كل ساعة
   workflow_dispatch:
     inputs:
       dry:

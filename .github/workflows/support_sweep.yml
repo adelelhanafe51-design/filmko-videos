@@ -1,7 +1,7 @@
 name: support-sweep
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "47 * * * *"   # كل ساعة
   workflow_dispatch:
 permissions:
   contents: read

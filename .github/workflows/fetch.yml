@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       url:
-        description: video link (direct file, page, .torrent or magnet); empty when job_id is given
+        description: video link (direct file or page); empty when job_id is given
         required: false
       job_id:
         description: pqueue job id - resolve the link from the sealed queue (optional)
@@ -86,19 +86,6 @@ jobs:
           SRC="work/src.bin"
           vh() { ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$1" 2>/dev/null | head -n1 | tr -d '\r' || true; }
 
-          # 1) تورنت / magnet: ننزّل بـ aria2 ونختار أكبر ملف فيديو
-          get_torrent() {
-            local t="$1"
-            local TR="udp://tracker.opentrackr.org:1337/announce,udp://open.stealth.si:80/announce,udp://tracker.torrent.eu.org:451/announce,udp://exodus.desync.com:6969/announce"
-            mkdir -p work/dl
-            timeout 12000 aria2c --seed-time=0 --bt-tracker="$TR" --bt-stop-timeout=900 --file-allocation=none \
-              --max-connection-per-server=8 --summary-interval=60 -d work/dl "$t" || true
-            local best
-            best="$(find work/dl -type f \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.avi' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.ts' -o -iname '*.m4v' \) -printf '%s %p\n' | sort -rn | head -n1 | cut -d' ' -f2- || true)"
-            [ -n "$best" ] || return 1
-            mv "$best" "$SRC"
-          }
-
           # 2) رابط مباشر لملف: aria2 بعدة اتصالات + استكمال + إعادة محاولة، ومراقبة السرعة.
           #    نلف على كل المصادر (الرابط الأساسي + المرايا): مصدر بطيء أو ميت نسيبه ونكمل على اللي بعده.
           dl_aria() { # $1 = url
@@ -129,7 +116,7 @@ jobs:
               [ -n "$u" ] || continue
               echo "curl source: $(printf '%s' "$u" | cut -c1-80)"
               rm -f "$SRC"
-              curl -sSL --max-time 3000 --retry 2 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" ${REFERER:+-e "$REFERER"} -o "$SRC" "$u" || true
+              curl -sSL --max-time 3000 --retry 2 -A "filmko-fetch/1.0" ${REFERER:+-e "$REFERER"} -o "$SRC" "$u" || true
               if [ -s "$SRC" ] && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
               echo "curl source not a video, trying next"
             done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
@@ -149,15 +136,12 @@ jobs:
           }
 
           case "$URL" in
-            magnet:*) get_torrent "$URL" || { pjstatus fetch failed torrent_dead "التورنت مفيهوش مصادر شغالة (سيدرز)"; echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
-            http://*.torrent|https://*.torrent|http://*.torrent\?*|https://*.torrent\?*)
-              curl -fL --retry 3 -o work/in.torrent "$URL" || curl -fkL --retry 3 -o work/in.torrent "$URL" || { echo "cannot fetch .torrent"; exit 1; }
-              get_torrent work/in.torrent || { pjstatus fetch failed torrent_dead "التورنت مفيهوش مصادر شغالة (سيدرز)"; echo "torrent download failed (no seeds or no video file)"; exit 1; } ;;
+            magnet:*|*.torrent|*.torrent\?*)
+              pjstatus fetch failed torrent_dead "روابط التورنت متقفلة — استخدم رابط مباشر"; echo "torrent links are disabled"; exit 1 ;;
             http://*|https://*) get_http || { pjstatus fetch failed link_dead "اللينك ميت أو السيرفر مش بيرد"; echo "cannot get a video from this link"; exit 1; } ;;
             *) pjstatus fetch failed link_dead "نوع اللينك ده مش مدعوم"; echo "unsupported link"; exit 1 ;;
           esac
           [ -s "$SRC" ] || { pjstatus fetch failed link_dead "اللينك ميت أو السيرفر مش بيرد"; echo "empty download"; exit 1; }
-          rm -rf work/dl
           H="$(vh "$SRC")"
           case "$H" in ''|*[!0-9]*) pjstatus fetch failed no_video "الملف اللي اتنزّل مش فيديو صالح"; echo "not a video file"; exit 1 ;; esac
           W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" 2>/dev/null | head -n1 | tr -d '\r' || true)"

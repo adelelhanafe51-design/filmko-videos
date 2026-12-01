@@ -107,7 +107,12 @@ def main():
     tok, pid = sa_token()
     base = f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents"
     H = {"Authorization": "Bearer " + tok, "Content-Type": "application/json"}
-    sites_doc = json.load(urllib.request.urlopen(urllib.request.Request(base + "/hub/prep_sites", headers=H)))
+    # مفيش مواقع متسجلة؟ ما نفشلش الدورة: نسيب المهام "بتدور" لحد ما المدير يضيف مواقع
+    try:
+        sites_doc = json.load(urllib.request.urlopen(urllib.request.Request(base + "/hub/prep_sites", headers=H)))
+    except Exception as e:
+        print("prep_sites: not configured yet (%s)" % type(e).__name__)
+        sites_doc = {}
     sites = []
     for v in sites_doc.get("fields", {}).get("sites", {}).get("arrayValue", {}).get("values", []):
         f = v.get("mapValue", {}).get("fields", {})
@@ -122,6 +127,9 @@ def main():
         kind = f.get("kind", {}).get("stringValue", "movie")
         log = []
         links = []
+        if not sites:
+            print(jid, name, "-> no search sites configured; stays searching")
+            continue
         for u, pat in sites:
             links = hunt_site(u, pat, name, kind, log)
             if links:

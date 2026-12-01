@@ -213,7 +213,7 @@ try{var top=bd.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
 var ext='';try{if(best.tagName==='A'){var hh=best.getAttribute('href')||'';if(hh.indexOf('http')===0){var uh=new URL(hh).host;if(uh!==location.host&&!/forafile|jetload|vk\\.|vkuser|cimanow|freex2line|filemoon|uqload/i.test(uh))ext=' || external-A '+uh;}}}catch(e){}
 if(ext)cov='external';
 if(__CLICK__&&cov==='free'){best.click();}
-return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+ext+' || css-view '+window.innerWidth+'x'+window.innerHeight+' dpr '+window.devicePixelRatio+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
+return best.tagName+':'+tx+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || '+cov+ext+' || href '+(best.getAttribute('href')||'-').slice(0,90)+' target '+(best.getAttribute('target')||'-')+' onclick '+((best.getAttribute('onclick')||'-')+'').slice(0,60)+' || css-view '+window.innerWidth+'x'+window.innerHeight+' dpr '+window.devicePixelRatio+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
 }catch(x){return ''}})()""".replace("__L__", arr).replace("__CLICK__", if (doClick) "true" else "false")
     }
 
@@ -254,6 +254,8 @@ for(var i=0;i<els.length;i++){var e=els[i];var t=nt(e);if(!t||t.length>40)contin
  e.setAttribute('data-rzp',''+o.length);
  o.push(o.length+'|'+q+'|'+e.tagName+'|'+Math.round(r.left)+','+Math.round(ay)+','+Math.round(r.width)+'x'+Math.round(r.height)+'|'+gn+'|'+sz+'|'+ic+'|'+oh.replace(/\s+/g,' ').slice(0,170));}
 return o.join('\n');}catch(x){return ''}})()""")
+
+    suspend fun sectionHtml(): String = js("""(function(){try{var p=document.querySelector('[data-rzp="0"]');if(!p)return '';var g=p;for(var up=0;up<8&&g.parentElement;up++){g=g.parentElement;var t=(g.innerText||'');if(t.split('الجودات').length>=3)break;}return (g.outerHTML||'').replace(/\s+/g,' ').slice(0,900);}catch(x){return ''}})()""")
 
     suspend fun tapPill(i: Int): String = tapResult(js("""(function(){try{var e=document.querySelector('[data-rzp="$i"]');if(!e)return '';
 try{e.scrollIntoView({block:'center'});}catch(x){}
@@ -885,6 +887,7 @@ return out.join('\n');})()"""
         if (dump.isBlank()) { log("أزرار الجودة: مفيش عناصر 1080p/720p/480p/360p في الصفحة"); return }
         class P(val i: Int, val q: Int, val tag: String, val group: String, val size: String, val icon: String)
         val pills = ArrayList<P>()
+        val rawOf = HashMap<Int, String>()
         var g = 0; var last = 99999
         for (line in dump.split("\n")) {
             val f = line.split("|", limit = 8); if (f.size < 8) continue
@@ -892,9 +895,10 @@ return out.join('\n');})()"""
             if (q >= last) g++
             last = q
             val gname = f[4].ifBlank { "مجموعة ${g + 1}" }
-            pills.add(P(i, q, f[2], gname, f[5], f[6]))
+            pills.add(P(i, q, f[2], gname, f[5], f[6])); rawOf[i] = f[7]
             log("قائمة الأزرار: [" + gname + "] " + f[1] + " | حجم " + f[5] + " | أيقونة " + f[6] + " | <" + f[2] + "> " + f[3] + " — " + f[7].take(140))
         }
+        log("HTML قسم التحميل (مقصوص): " + web.sectionHtml())
         val gnames = pills.map { it.group }.distinct().sortedBy { if (it.contains("خارق")) 0 else 1 }
         log("المجموعات بالترتيب: " + gnames.joinToString(" ، ") + " — الأولوية للمجموعة اللي فيها «خارق»")
         val grp = pills.map { gnames.indexOf(it.group) }
@@ -907,6 +911,10 @@ return out.join('\n');})()"""
                 if (grp[k] != gi || done) continue
                 pace(log, 2, "لمس جودة ${p.q}p مجموعة ${gi + 1}")
                 val before = web.hitList().toSet()
+                val hrefM = Regex("href=\\"([^\\"]*)\\"").find(rawOf[p.i] ?: "")?.groupValues?.get(1) ?: ""
+                val hh = try { if (hrefM.startsWith("http")) URL(hrefM).host.lowercase() else "" } catch (_: Throwable) { "" }
+                log("فحص قبل اللمس: " + p.q + "p [" + p.group + "] <" + p.tag + "> href=" + (hrefM.ifBlank { "-" }).take(90) + " host=" + hh.ifBlank { "نفس الصفحة" })
+                if (hh.isNotBlank() && (AD_HOSTS.any { hh.contains(it) } || !Regex("cimanow|forafile|jetload|vk|filemoon|uqload|freex2line|ok\\.ru|savefile").containsMatchIn(hh))) { log("تخطيت: الرابط رايح لـ $hh (مش موقع/ملف متوقع)"); continue }
                 val r = step(log, "لمس جودة", "") { web.tapPill(p.i) }
                 log("لمس ${p.q}p مجموعة ${gi + 1}: " + r.take(130))
                 if (r.isBlank()) continue

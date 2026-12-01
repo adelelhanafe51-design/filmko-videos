@@ -1,0 +1,24 @@
+name: probe2
+on:
+  push:
+    branches: [inspect-db]
+  workflow_dispatch:
+jobs:
+  p:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install --quiet pyjwt
+      - name: probe
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: python3 probe2.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe2
+          path: probe2.json
+          retention-days: 2

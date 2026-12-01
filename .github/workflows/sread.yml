@@ -1,0 +1,15 @@
+name: sread
+on:
+  push:
+    branches: [storageread]
+jobs:
+  s:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - env: {FIREBASE_SA: "${{ secrets.FIREBASE_SA }}"}
+        run: python3 sread.py

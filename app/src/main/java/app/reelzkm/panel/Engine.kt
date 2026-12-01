@@ -54,6 +54,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     private val okHosts = mutableListOf("cimanow", "cimamix", "freex2line", "redirectingfree", "href.li", "jetload", "vk.com", "vk.ru", "vkuser", "vkvideo", "cimanowtv", "cloudflare")
     private val blockedSeen = HashSet<String>()
     @Volatile var allowNav = false
+    @Volatile var blockAds = true
+    private val blockedHosts = HashSet<String>()
     @Volatile var popupsOpened = 0
     @Volatile var popupsClosed = 0
     private val popups = ArrayList<WebView>()
@@ -73,7 +75,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             val pw = WebView(ctx)
             pw.settings.javaScriptEnabled = true
             pw.settings.domStorageEnabled = true
-            pw.settings.setSupportMultipleWindows(true)
+            pw.settings.setSupportMultipleWindows(false)
             pw.settings.javaScriptCanOpenWindowsAutomatically = true
             try { CookieManager.getInstance().setAcceptThirdPartyCookies(pw, true) } catch (_: Throwable) {}
             pw.webChromeClient = object : WebChromeClient() {
@@ -172,7 +174,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 if (sch != "http" && sch != "https" && !u.startsWith("blob:http")) { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
                 val h = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
                 if (allowNav && h.isNotBlank()) { log("تحويل عادي (زي المتصفح) مسموح مؤقتاً: " + h); return false }
-                if (isAd(h) || !isOk(h)) log("تحويل لموقع خارجي اتسمح بيه (من غير حجب): " + h)
+                if (isAd(h) || !isOk(h)) { log("حجب كامل: منعت تحويل التاب الرئيسي لـ " + h); return true }
                 return false
             }
 
@@ -184,6 +186,10 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
                 val u = try { req?.url?.toString() ?: "" } catch (_: Throwable) { "" }
                 val host = try { req?.url?.host?.lowercase() ?: "" } catch (_: Throwable) { "" }
+                if (blockAds && host.isNotBlank() && isAd(host)) {
+                    if (blockedHosts.add(host) && blockedHosts.size <= 8) log("حجب طلب إعلان: " + host)
+                    return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                }
                 if (u.isNotBlank()) {
                     val x = u.lowercase()
                     if (x.contains(".mp4") || x.contains("jetload") || x.contains("vkuser") || x.contains("cimanowtv.com/uploads") || x.contains("/api/videos/stream")) hit(u)
@@ -452,7 +458,7 @@ if(window.__flkOpen)return 'ok';
 window.__flkOpen=1;window.__flkOpened=[];
 var o=window.open;
 window.open=function(u,n,f){try{if(u)window.__flkOpened.push(String(u));}catch(e){}
-try{return o.apply(window,arguments);}catch(e){return null;}};
+return null;};
 return 'ok';}catch(e){return 'err'}})()"""
 
     private val GATEJS = """(function(){try{
@@ -878,6 +884,14 @@ return out.join('\n');})()"""
         log("الصفحة جاهزة بعد الريفرش — انتظار قصير " + w + "ms قبل «تحميل»")
         delay(w)
         diag(web, log, "بعد الريفرش")
+        val cu = web.url()
+        val wallTxt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'ظاهر':'مش ظاهر'}catch(e){return '?'}})()")
+        log("حالة بعد الريفرش رقم $refreshes: الرابط=" + cu.take(80) + " | الجدار " + wallTxt + " | صفحة متجرّدة=" + isStripped(web))
+        if (!cu.contains("/watching")) {
+            log("⛔ الريفرش ما رجّعش صفحة المشاهدة — الموقع حوّل لـ " + cu.take(70) + " (التوكن مربوط بالجلسة الأصلية). مش هكمل من الرئيسية على إنها صفحة المشاهدة.")
+            wall = true
+            return false
+        }
         return true
     }
 

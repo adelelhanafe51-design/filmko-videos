@@ -66,7 +66,12 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             val pw = WebView(ctx)
             pw.settings.javaScriptEnabled = true
             pw.settings.domStorageEnabled = true
-            pw.settings.setSupportMultipleWindows(false)
+            pw.settings.setSupportMultipleWindows(true)
+            pw.settings.javaScriptCanOpenWindowsAutomatically = true
+            try { CookieManager.getInstance().setAcceptThirdPartyCookies(pw, true) } catch (_: Throwable) {}
+            pw.webChromeClient = object : WebChromeClient() {
+                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean { log("نافذة الإعلان طلبت نافذة تانية — بفتحها وبتتقفل مع الباقي"); return openPopup(resultMsg) }
+            }
             pw.webViewClient = object : WebViewClient() {
                 private var said = false
                 override fun onPageStarted(v: WebView?, url: String?, f: android.graphics.Bitmap?) {
@@ -141,7 +146,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             if (u.isNotBlank()) { log("رابط تحميل مباشر: " + u.take(110)); hit(u) }
         }
         w.webChromeClient = object : WebChromeClient() {
-            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean = openPopup(resultMsg)
+            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean { log("الموقع طلب نافذة جديدة (لمسة مستخدم=" + isUserGesture + "، dialog=" + isDialog + ") — بفتحها فعلاً"); return openPopup(resultMsg) }
 
             override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
                 val t = (m?.message() ?: "").take(120)
@@ -161,7 +166,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 if (sch != "http" && sch != "https" && !u.startsWith("blob:http")) { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
                 val h = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
                 if (allowNav && h.isNotBlank()) { log("تحويل عادي (زي المتصفح) مسموح مؤقتاً: " + h); return false }
-                if (isAd(h) || !isOk(h)) { log("منعت تحويل خارجي/إعلان: " + h); return true }
+                if (isAd(h) || !isOk(h)) log("تحويل لموقع خارجي اتسمح بيه (من غير حجب): " + h)
                 return false
             }
 
@@ -182,6 +187,17 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         }
         wv = w
         return w
+    }
+
+    /** fresh session: the site may have stored a "popups blocked" flag from an earlier run */
+    fun clearSiteData() {
+        try {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null); cm.flush()
+            android.webkit.WebStorage.getInstance().deleteAllData()
+            wv?.clearCache(true); wv?.clearHistory()
+            log("مسحت كوكيز وبيانات الموقع المحفوظة (الجدار ممكن يكون متخزن من تجارب قبل كده)")
+        } catch (t: Throwable) { log("مسح البيانات فشل: " + (t.message ?: "").take(50)) }
     }
 
     fun destroy() {
@@ -633,6 +649,7 @@ return out.join('\n');})()"""
         site = site.trimEnd('/')
         try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
         srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; wall = false; curSrv = "السيرفر الأول"
+        web.clearSiteData()
         log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
         val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
         log("الرئيسية: " + rootHtml.length + " حرف — " + web.url().take(70))

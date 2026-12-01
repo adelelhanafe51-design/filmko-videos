@@ -316,24 +316,6 @@ if(!v){var mm=bag.match(/https?:[^\s"']*vk\.com[^\s"']*/);if(mm)v=mm[0];}
 if(!v)continue;out.push(q+'|'+g+'|'+v.replace(/\s+/g,'').slice(0,300));if(out.length>=16)break;}
 return out.join('\n');}catch(e){return ''}})()""")
 
-    /** أعلى جودة الأول، وجوه «فائق السرعة» الأول — زي ما طلب */
-    private fun pickVk(raw: String): String {
-        if (raw.isBlank()) return ""
-        for (q in listOf("1080", "720", "480", "360")) {
-            for (g in listOf("فائق", "عالي", "خارج", "?")) {
-                for (line in raw.split("\n")) {
-                    val p = line.split("|")
-                    if (p.size < 3 || p[0] != q) continue
-                    if (g != "?" && p[1] != g) continue
-                    var v = p[2]
-                    if (v.startsWith("//")) v = "https:" + v
-                    if (!v.startsWith("http")) v = "https://" + v
-                    if (v.contains("vk.com/doc") || v.contains("vk.com/video")) return v
-                }
-            }
-        }
-        return ""
-    }
 
     /** ينزّل الملف نفسه بجلسة الصفحة والـreferer — لأن CDN بيرفض أي طلب من غيرهم (403) */
     fun downloadIt(u: String): String = try {
@@ -1880,3 +1862,22 @@ return out.join('\n');})()"""
         log("انتهى المسار: كليكات $clicks — روابط مرشحة " + cands.size)
     }
 }
+
+    /** أعلى جودة الأول، وجوه «فائق السرعة» الأول — زي ما طلب */
+    internal fun pickVk(raw: String): String {
+        if (raw.isBlank()) return ""
+        for (q in listOf("1080", "720", "480", "360")) {
+            for (g in listOf("فائق", "عالي", "خارج", "?")) {
+                for (line in raw.split("\n")) {
+                    val p = line.split("|")
+                    if (p.size < 3 || p[0] != q) continue
+                    if (g != "?" && p[1] != g) continue
+                    var v = p[2]
+                    if (v.startsWith("//")) v = "https:" + v
+                    if (!v.startsWith("http")) v = "https://" + v
+                    if (v.contains("vk.com/doc") || v.contains("vk.com/video")) return v
+                }
+            }
+        }
+        return ""
+    }

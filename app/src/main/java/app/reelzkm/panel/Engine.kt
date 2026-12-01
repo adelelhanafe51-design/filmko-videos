@@ -278,8 +278,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                         closed = true
                         popupsClosed++
                         val why = if (realSince > 0L) "بعد ~1.2ث من وصول رابط حقيقي (إجمالي " + (el / 1000) + "ث)" else "من غير ما توصل رابط حقيقي خلال " + (el / 1000) + "ث"
-                        log("صفحة النافذة خلصت تحميل (" + why + ") — هستنى ثانية ونص وبعدين أنزّلها الخلفية من غير ما أقفلها")
-                        parkPopup(pw)
+                        log("قفلت نافذة الإعلان " + why + " (زي v16)")
+                        closePopup(pw)
                         hd.postDelayed({ logFocus("بعد تنزيل النافذة للخلفية") }, 300)
                     } else hd.postDelayed(this, 200)
                 }
@@ -344,8 +344,9 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 if (sch == "about" || sch == "javascript") return false
                 if (sch != "http" && sch != "https" && !u.startsWith("blob:http")) { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
                 val h = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
-                if (h.isNotBlank() && isAd(h)) { log("حجب إعلان: التاب الرئيسي مش هيروح لـ " + h); return true }
-                if (h.isNotBlank() && allowNav) log("تحويل عادي (زي المتصفح): " + h)
+                if (h.isNotBlank() && isAd(h)) { log("حجب كامل: التاب الرئيسي مش هيروح لإعلان: " + h); return true }
+                if (allowNav && h.isNotBlank()) { log("تحويل عادي مسموح مؤقتاً: " + h); return false }
+                if (!isOk(h)) { log("حجب كامل: منعت تحويل التاب الرئيسي لـ " + (if (h.isBlank()) u.take(50) else h)); return true }
                 return false
             }
 
@@ -479,7 +480,7 @@ return best.tagName+':'+((best.innerText||'')+'').trim()+' || rect '+Math.round(
         return tapResult(js(cj))
     }
 
-    suspend fun tapTopTab(): String {
+    suspend fun tapTopTab(onBeforeTouch: suspend (String) -> Unit = {}): String {
         val tabJs = """(function(){try{window.__snapJ=__SNAP__;}catch(e){}window.scrollTo(0,0);var best=null,by=1e9;
 var els=document.querySelectorAll('a,button,div,span,li,p');
 for(var i=0;i<els.length;i++){var e=els[i];var t=((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();
@@ -494,7 +495,9 @@ try{var tp=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
  if(tp&&tp!==best&&!best.contains(tp)&&!tp.contains(best)){cov='covered by '+tp.tagName+'.'+((tp.className||'')+'').slice(0,30);try{tp.style.pointerEvents='none';}catch(e){}}}catch(e){}
 return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || absY '+Math.round(by)+' || '+cov+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
 }catch(x){return ''}})()"""
-        return tapResult(js(tabJs.replace("__SNAP__", SNAPJS)))
+        val loc = js(tabJs.replace("__SNAP__", SNAPJS))
+        if (loc.isNotBlank()) onBeforeTouch(readSnap())
+        return tapResult(loc)
     }
 
     /** أول خانة فوق في الصفحة اللي شكلها جودة/تحميل — بلمسة حقيقية */
@@ -1218,6 +1221,17 @@ return out.join('\n');})()"""
         return best.first
     }
 
+    /** قدرات المتصفح الكامل بتتفعّل على الصفحة الخضرا بس */
+    fun greenBoost(log: (String) -> Unit) {
+        try {
+            val w = wv ?: return
+            fullSettings(w.settings)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+            w.settings.javaScriptCanOpenWindowsAutomatically = true
+            log("الصفحة الخضرا: فعّلت قدرات المتصفح الكامل عليها بس — نوافذ متعددة، كوكيز طرف تالت، DOM storage، جافاسكريبت كامل، ميديا، زووم. مفيش أي حاجة متشالة من الصفحة (كوكيز وتوكن وهيدرز زي ما هي).")
+        } catch (_: Throwable) {}
+    }
+
     /** اللينك المكتوب في الصفحة: بيتقري كل 1.5ث من غير أي كليك، لحد 30ث */
     private suspend fun pollWrittenLink(web: Web, log: (String) -> Unit, where: String, secs: Int = 30): String {
         val t0 = System.currentTimeMillis()
@@ -1396,14 +1410,14 @@ return out.join('\n');})()"""
             val tSnap = System.currentTimeMillis()
             if (tapAt == 0L) tapAt = tSnap
             log("مراقب window.open: " + web.installOpenWatch())
-            val snapBefore = web.snapNow()
-            log("لقطة قبل اللمسة بـ" + (System.currentTimeMillis() - tSnap) + "ms")
-            snapLog(log, snapBefore, cands)
-            val tab = step(log, "تبويب التحميل", "") { if (attempt == 5) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
+            var snapRaw = ""
+            val tab = step(log, "تبويب التحميل", "") {
+                if (attempt == 5) web.clickLabel(listOf("تحميل"))
+                else web.tapTopTab { sn -> snapRaw = sn; log("لقطة نفس اللحظة قبل اللمسة: " + (System.currentTimeMillis() - tSnap) + "ms") }.ifBlank { web.tapLabel(listOf("التحميل")) }
+            }
             val tapMs = System.currentTimeMillis() - tSnap
             log("الخطوة 4/6 تبويب «تحميل» محاولة $attempt (" + tapMs + "ms): " + (if (tab.isBlank()) "مش لاقيه — الأزرار: " + web.labelsDump().take(160) else tab.take(150)))
-            val snapRaw = web.readSnap()
-            if (snapRaw.isNotBlank()) snapLog(log, snapRaw, cands) else log("لقطة بعد اللمسة: الصفحة اتبدلت فمفيش لقطة جديدة — اللقطة اللي قبل اللمسة هي المعتمدة")
+            snapLog(log, snapRaw, cands)
             val po0 = web.popupsOpened
             val wall0 = web.wallCount()
             run {
@@ -1494,6 +1508,7 @@ return out.join('\n');})()"""
         var greenDone = false
         run {
             log("الصفحة الخضرا: مش هلمس أي زرار فيها — هقرا اللينك المكتوب في الصفحة وأاخد أعلى جودة")
+            web.greenBoost(log)
             val d = bestFromPage(web, log, "الصفحة الخضرا")
             if (d.isNotBlank() && valid(d, log)) {
                 pillFound.add(Found(kind(d), d, qOf(d), "الصفحة الخضرا"))

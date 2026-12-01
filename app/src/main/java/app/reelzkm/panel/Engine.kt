@@ -424,8 +424,10 @@ return out.join('\n');}catch(e){return ''}})()""")
             log("إعدادات المتصفح الكامل: نوافذ متعددة ✔ — كوكيز طرف تالت ✔ — DOM storage ✔ — جافاسكريبت ✔ — ميديا من غير لمسة ✔ — زووم ✔")
             val pkg = if (android.os.Build.VERSION.SDK_INT >= 26) android.webkit.WebView.getCurrentWebViewPackage() else null
             log("محرّك العرض: " + (pkg?.packageName ?: "?") + " " + (pkg?.versionName ?: "?"))
-            log("الفرق الوحيد المتبقّي عن كروم: سلسلة UA = " + (s.userAgentString ?: "").take(170))
-            log("مش هغيّر الـ UA من نفسي — بتقول للموقع إنه ويب فيو. لو عايز تتغيّر قوللي وأنا أقولك قبلها.")
+            val rawUa = s.userAgentString ?: ""
+            val cleanUa = rawUa.replace("; wv", "").replace("Version/4.0 ", "").replace("Version/4.0", "").replace("  ", " ").trim()
+            if (cleanUa.isNotBlank()) s.userAgentString = cleanUa
+            log("سلسلة UA بقت زي كروم عادي على أندرويد (من غير wv ولا Version/4.0) بناءً على طلبه: " + cleanUa.take(170))
         } catch (_: Throwable) {}
         w.setDownloadListener { url, _, _, _, _ ->
             val u = url ?: ""
@@ -613,6 +615,43 @@ return best.tagName+':'+((best.innerText||'')+'').trim().slice(0,20)+' || rect '
         return tapResult(loc)
     }
 
+    /** ضغط مطوّل حقيقي على أيقونة النسخ جنب 1080p تحت «الجودات (فائق السرعة)» — من غير أي فتح */
+    suspend fun longPressCopyIcon(): String {
+        val j = """(function(){try{
+var txt=function(e){return ((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim()};
+var all=document.querySelectorAll('h1,h2,h3,h4,h5,div,span,p,strong,b,a');
+var head=null;for(var i=0;i<all.length;i++){var t=txt(all[i]);if(t.length<40&&t.indexOf('فائق السرعة')>=0){head=all[i];break;}}
+if(!head)return '';
+var sec=head;for(var up=0;up<4;up++){if(sec.parentElement)sec=sec.parentElement;}
+var pills=sec.querySelectorAll('a,button,div,span,li');var pill=null;
+for(var p=0;p<pills.length;p++){var pt=txt(pills[p]);if(/1080\s*p/i.test(pt)&&pt.length<12){pill=pills[p];break;}}
+if(!pill)return '';
+var icon=null;var inner=pill.querySelectorAll('*');
+for(var k=0;k<inner.length;k++){var cl=(inner[k].className||'')+'';if(/copyright/.test(cl)){icon=inner[k];break;}}
+if(!icon){for(var k2=inner.length-1;k2>=0;k2--){if(txt(inner[k2]).length===0){icon=inner[k2];break;}}}
+if(!icon&&pill.nextElementSibling)icon=pill.nextElementSibling;
+if(!icon)return '';
+try{icon.scrollIntoView({block:'center'});}catch(e){}
+var r=icon.getBoundingClientRect();
+return icon.tagName+'.'+((icon.className||'')+'').slice(0,40)+' | href='+((icon.getAttribute&&icon.getAttribute('href'))||'-')+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || free || over - @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);
+}catch(x){return ''}})()"""
+        val loc = js(j)
+        if (loc.isBlank()) return ""
+        return tapResult(loc, 900L)
+    }
+
+    /** اللي الـWebView شايفه تحت آخر لمسة: النوع والرابط */
+    fun hitUnder(): String = try {
+        val hr = wv?.hitTestResult
+        if (hr == null) "" else (hr.type.toString() + " | " + (hr.extra ?: ""))
+    } catch (_: Throwable) { "" }
+
+    /** نص الحافظة الحالي (لو الموقع أو القائمة نسخت حاجة) */
+    fun clipText(): String = try {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        (cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString() ?: "").trim()
+    } catch (_: Throwable) { "" }
+
     /** أول خانة فوق في الصفحة اللي شكلها جودة/تحميل — بلمسة حقيقية */
     suspend fun tapTopCell(): String {
         val j = """(function(){try{var best=null,bt=1e9;
@@ -744,7 +783,7 @@ try{best.scrollIntoView({block:'center'});}catch(x){}
 var r=best.getBoundingClientRect();
 return best.tagName+':'+nt(best).slice(0,20)+' || rect '+Math.round(r.left)+','+Math.round(r.top)+','+Math.round(r.width)+'x'+Math.round(r.height)+' || href '+(best.getAttribute('href')||'-')+' @'+(r.left+r.width/2-(window.visualViewport?window.visualViewport.offsetLeft:0))+','+(r.top+r.height/2-(window.visualViewport?window.visualViewport.offsetTop:0))+','+(window.visualViewport?window.visualViewport.width:window.innerWidth);}catch(x){return ''}})()"""))
 
-    private suspend fun tapResult(r: String): String {
+    private suspend fun tapResult(r: String, holdMs: Long = 0L): String {
         if (r.isBlank()) return ""
         if (r.contains("|| covered by") || r.contains("|| external")) return r.substringBefore(" @") + " — ما لمستش (مغطّى أو رابط خارجي)"
         val pos = r.substringAfter(" @", "")
@@ -759,18 +798,18 @@ return best.tagName+':'+nt(best).slice(0,20)+' || rect '+Math.round(r.left)+','+
             if (cy * sc < 0 || cy * sc >= w.height) return r.substringBefore(" @") + " || خارج الشاشة y=" + Math.round(cy * sc) + " view " + w.width + "x" + w.height + " — ما لمستش"
             val cxs = Math.min(Math.max(cx * sc, 8.0), w.width - 8.0)
             if (Math.abs(cxs - cx * sc) > 1) log("اللمسة x اتعدلت من " + Math.round(cx * sc) + " لـ " + Math.round(cxs) + " (الزرار طالع برا الشاشة يمين/شمال)")
-            tapped = tapAt(w, cxs.toFloat(), (cy * sc).toFloat())
+            tapped = tapAt(w, cxs.toFloat(), (cy * sc).toFloat(), holdMs)
             return r.substringBefore(" @") + " || tap@" + Math.round(cx * sc) + "," + Math.round(cy * sc) + " view-px " + w.width + "x" + w.height + (if (tapped) "" else " (tap failed)")
         }
         return r.substringBefore(" @") + " || no tap coords"
     }
 
-    private suspend fun tapAt(w: WebView, x: Float, y: Float): Boolean {
+    private suspend fun tapAt(w: WebView, x: Float, y: Float, holdMs: Long = 0L): Boolean {
         return try {
             val t = android.os.SystemClock.uptimeMillis()
             val d = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
             w.dispatchTouchEvent(d); d.recycle()
-            val hold = (120..200).random().toLong()
+            val hold = if (holdMs > 0L) holdMs else (120..200).random().toLong()
             delay(hold)
             val u = android.view.MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x, y, 0)
             w.dispatchTouchEvent(u); u.recycle()
@@ -1644,8 +1683,22 @@ return out.join('\n');})()"""
             vkPick = pickAny(hunt)
         }
         if (vkPick.isBlank()) {
-            log("مفيش أثر للينك vk. شكل أيقونة النسخ: ⏎ " + web.copyIconDump().take(600))
-            log("دوال النسخ في الصفحة: ⏎ " + web.copyFnDump().take(600))
+            log("مفيش أثر للينك في الـDOM — هعمل ضغط مطوّل حقيقي على أيقونة النسخ جنب 1080p في «فائق السرعة»")
+            val lp = web.longPressCopyIcon()
+            log("ضغط مطوّل: " + (if (lp.isBlank()) "مش لاقي الأيقونة" else lp.take(300)))
+            if (lp.isNotBlank()) {
+                kotlinx.coroutines.delay(700)
+                val hit = web.hitUnder()
+                log("الـWebView تحت اللمسة: " + (if (hit.isBlank()) "مفيش" else hit.take(300)))
+                vkPick = pickAny(hit)
+                if (vkPick.isBlank()) {
+                    val ct = web.clipText()
+                    if (ct.isNotBlank()) log("الحافظة بعد الضغط المطوّل: " + ct.take(200))
+                    vkPick = pickAny(ct)
+                }
+                if (vkPick.isBlank()) vkPick = pickAny(web.clipLog())
+                if (vkPick.isBlank()) { log("شكل أيقونة النسخ: ⏎ " + web.copyIconDump().take(400)); log("دوال النسخ: ⏎ " + web.copyFnDump().take(300)) }
+            }
         }
         if (vkPick.isNotBlank()) {
             autoCopy(vkPick, log)

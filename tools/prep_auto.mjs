@@ -33,9 +33,17 @@ for (const j of jobs) {
   const tmdbId = intField(j, 'tmdbId');
   const type = strField(j, 'type') || strField(j, 'kind') || 'movie';   // movie|series|tv
   const ctype = type === 'series' || type === 'tv' ? 'tv' : 'movie';
+  // srv = server tag from the relay harvest (jetload|vk|reva|other). سلسلة التفضيل (قرار 5:43 + 6:09):
+  // jetload المحلول طازجًا أولًا، ثم vk الثابت، ثم reva، ثم الباقي. الريلي يتحقق من كل سيرفر
+  // (بالبايت أو بالمدة/ffprobe) قبل التسليم، ولو سيرفر فشل ينزل للتالي في السلسلة.
+  const SRV_RANK = { jetload: 0, vk: 1, reva: 2 };
+  const srvRank = (x) => (x in SRV_RANK ? SRV_RANK[x] : 3);
   const links = (j.fields?.links?.arrayValue?.values || []).map((v) => {
     const f = v.mapValue.fields;
-    return { u: strField({ fields: f }, 'u'), q: intField({ fields: f }, 'q') || 0, s: intField({ fields: f }, 's') || 0, e: intField({ fields: f }, 'e') || 0, n: '' };
+    const u = strField({ fields: f }, 'u');
+    let srv = strField({ fields: f }, 'srv');
+    if (!srv) srv = /jetload/i.test(u) ? 'jetload' : /vk\.(ru|com)|vkuser/i.test(u) ? 'vk' : /reva\./i.test(u) ? 'reva' : 'other';
+    return { u, q: intField({ fields: f }, 'q') || 0, s: intField({ fields: f }, 's') || 0, e: intField({ fields: f }, 'e') || 0, n: '', srv };
   });
   const note = (st, extra = {}) => fs.patchDoc(`prepjobs/${jid}`, { state: sv(st), ...extra }, ['state', ...Object.keys(extra)]);
 
@@ -61,7 +69,8 @@ for (const j of jobs) {
     for (const l of checked) {
       const k = l.s + ':' + l.e;
       const cur = byEp.get(k);
-      if (!cur || l.q > cur.q) byEp.set(k, l);
+      // لينك واحد لكل حلقة: أعلى جودة أولًا، وعند التساوي ترتيب سلسلة السيرفرات (jetload <- vk <- reva <- الباقي)
+      if (!cur || l.q > cur.q || (l.q === cur.q && srvRank(l.srv) < srvRank(cur.srv))) byEp.set(k, l);
     }
     pick = [...byEp.values()].sort((a, b) => (a.s - b.s) || (a.e - b.e));
   } else {

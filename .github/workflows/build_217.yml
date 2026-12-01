@@ -1,7 +1,7 @@
-name: build-216
+name: build-217
 on:
   push:
-    branches: [build-216]
+    branches: [build-217]
   workflow_dispatch:
 jobs:
   build:
@@ -44,6 +44,6 @@ jobs:
           ls -la src/app/build/outputs/apk/release/
       - uses: actions/upload-artifact@v4
         with:
-          name: filmko-216
+          name: filmko-217
           path: src/app/build/outputs/apk/release/app-release.apk
           retention-days: 3

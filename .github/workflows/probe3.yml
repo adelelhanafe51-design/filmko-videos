@@ -1,0 +1,29 @@
+name: probe3
+on:
+  push:
+    branches: [inspect-db]
+  workflow_dispatch:
+jobs:
+  p:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: fix config/app to match the live apk
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: python3 patchcfg.py
+      - name: probe project creation
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: python3 probe3.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe3
+          path: probe3.json
+          retention-days: 2

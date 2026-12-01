@@ -878,7 +878,14 @@ return out.join('\n');})()"""
     private suspend fun afterRed(web: Web, log: (String) -> Unit, cands: MutableMap<String, Int>) {
         log("الخطوة 4/6: صفحة المشاهدة " + web.url().take(90))
         checkAdblock(web, log, "صفحة المشاهدة")
-        pace(log, 5, "كليك تبويب «تحميل» (بسرعة بيطلع جدار الإعلانات)")
+        run {
+            val tl = System.currentTimeMillis()
+            while (System.currentTimeMillis() - tl < 20_000L && (web.popupsOpened != web.popupsClosed || web.js("(function(){return document.readyState})()") != "complete")) delay(500)
+            val T = System.currentTimeMillis()
+            log("صفحة المشاهدة جاهزة (readyState=complete، نوافذ الإعلان مقفولة: " + web.popupsClosed + "/" + web.popupsOpened + ") — بستنى 5ث كاملة قبل الكليك")
+            delay(5000)
+            log("عدّت 5ث من جاهزية الصفحة (" + (System.currentTimeMillis() - T) + "ms) — هكلك «تحميل» دلوقتي")
+        }
         var opened = false
         val w0 = web.url()
         fun hostOf(u: String) = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
@@ -888,7 +895,13 @@ return out.join('\n');})()"""
             val po0 = web.popupsOpened
             // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL
             val tp = System.currentTimeMillis()
-            while (System.currentTimeMillis() - tp < 14_000L && web.popupsOpened == po0) delay(500)
+            log("لمست «تحميل» (محاولة $attempt) — براقب ظهور نافذة الإعلان أو الجدار")
+            while (System.currentTimeMillis() - tp < 14_000L && web.popupsOpened == po0) {
+                delay(500)
+                val wt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'1':'0'}catch(e){return '0'}})()")
+                if (wt == "1") { wall = true; log("⛔ الجدار ظهر بعد " + (System.currentTimeMillis() - tp) + "ms من لمس «تحميل» وقبل أي نافذة إعلان (نوافذ اتفتحت " + web.popupsOpened + ") — وقفت"); return }
+            }
+            log("نافذة الإعلان الأولى: " + (if (web.popupsOpened > po0) "اتفتحت بعد " + (System.currentTimeMillis() - tp) + "ms من اللمس" else "ما اتفتحتش خلال 14ث"))
             if (web.popupsOpened > po0) {
                 log("الموقع فتح " + (web.popupsOpened - po0) + " نافذة إعلان — بستنى تتقفل")
                 val tq = System.currentTimeMillis()

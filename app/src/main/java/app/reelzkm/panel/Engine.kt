@@ -285,8 +285,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                         realSince = System.currentTimeMillis()
                         log("النافذة وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + hostOf(u) + " — هستنى صفحتها تخلص تحميل الأول")
                     }
-                    val afterReal = if (realSince > 0L) System.currentTimeMillis() - realSince else 0L
-                    if ((realSince > 0L && afterReal >= 1200L) || el >= 4000L) {
+                    val loadedFor = if (popupLoaded && realSince > 0L) System.currentTimeMillis() - realSince else 0L
+                    if ((popupLoaded && realSince > 0L && loadedFor >= 1500L) || el >= 8000L) {
                         closed = true
                         popupsClosed++
                         val why = if (realSince > 0L) "بعد ~1.2ث من وصول رابط حقيقي (إجمالي " + (el / 1000) + "ث)" else "من غير ما توصل رابط حقيقي خلال " + (el / 1000) + "ث"
@@ -370,8 +370,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
                 val u = try { req?.url?.toString() ?: "" } catch (_: Throwable) { "" }
                 val host = try { req?.url?.host?.lowercase() ?: "" } catch (_: Throwable) { "" }
-                if (host.isNotBlank() && (isAd(host) || (strictAds && !isOk(host)))) {
-                    if (blockedHosts.add(host) && blockedHosts.size <= 12) log((if (strictAds) "حجب مشدد (خطوة التحميل): " else "حجب طلب إعلان: ") + host)
+                if (host.isNotBlank() && isAd(host)) {
+                    if (blockedHosts.add(host) && blockedHosts.size <= 12) log("حجب طلب إعلان (مشدد): " + host)
                     return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
                 }
                 if (u.isNotBlank()) {
@@ -573,9 +573,6 @@ return w;};return 'ok';}catch(e){return 'err'}})()""")
     suspend fun snapNow(): String = js(SNAPJS)
 
     /** اللقطة اللي اتاخدت في نفس لحظة لمسة «تحميل» (قبل أي سكريبت يقص أي حاجة) */
-    /** آخر اللي الهوك سجّله: مين شال/غيّر حتة كبيرة في الصفحة */
-    suspend fun hookLog(): String = js("(function(){try{return (window.__rz||[]).slice(-8).join(' \u23ce ')}catch(e){return ''}})()")
-
     suspend fun readSnap(): String = js("(function(){try{return window.__snapJ||''}catch(e){return ''}})()")
 
     /** read-only instrumentation: records who removes/replaces big chunks of the page (no blocking, no change of behaviour) */
@@ -1052,6 +1049,7 @@ return out.join('\n');})()"""
         val before = web.hitList().toSet()
         val h0 = if (doLoad) web.load(u, 2000, 30000) else web.html()
         log("وصلت: " + web.url().take(80) + " — " + h0.length + " حرف")
+        log("مراقب الكليك: " + web.installClickWatch())
         log("عناصر قابلة للضغط في الصفحة: ⏎ " + web.clickables().take(900))
         val labels = listOf("اضغط هنا للتحميل", "Create Download Link", "Download File", "Start Download", "رابط التحميل", "Download", "download", "تحميل", "Get Link", "Get link", "احصل", "اضغط هنا", "Continue", "متابعة", "Click here", "Free Download")
         var clicked = false
@@ -1068,7 +1066,6 @@ return out.join('\n');})()"""
             if (d.isNotBlank()) { found.add(d); return found.toList() }
         }
         if (u.contains("jetload") || web.url().contains("jetload")) {
-            log("حساسات الجهاز الحقيقية على jetload: " + web.sensorReport().take(300))
             val pageTxt = web.js("(function(){try{return ((document.body.innerText||'')+'').replace(/\\s+/g,' ').slice(0,400)}catch(e){return ''}})()")
             log("صفحة jetload: " + pageTxt.take(200))
             val toks = nameTokens(pageTxt)
@@ -1236,29 +1233,6 @@ return out.join('\n');})()"""
         return best.first
     }
 
-    /** حساسات الجهاز الحقيقية: بنقول بس إيه اللي الصفحة شايفاه (مفيش أي قراءة مزيفة) */
-    suspend fun sensorReport(): String = js("(function(){try{var o=[];
-o.push('لمس='+(('ontouchstart' in window)?'نعم':'لأ')+' maxTouchPoints='+(navigator.maxTouchPoints||0));
-o.push('DeviceMotionEvent='+(('DeviceMotionEvent' in window)?'موجود':'مش موجود'));
-o.push('DeviceOrientationEvent='+(('DeviceOrientationEvent' in window)?'موجود':'مش موجود'));
-o.push('حركة='+(('ondevicemotion' in window)?'نعم':'لأ')+' ميل='+(('ondeviceorientation' in window)?'نعم':'لأ'));
-o.push('أنوية='+(navigator.hardwareConcurrency||'?'));
-o.push('شاشة='+screen.width+'x'+screen.height+' dpr='+(window.devicePixelRatio||1));
-try{o.push('قوة اللمس='+((typeof Touch!=='undefined'&&Touch.prototype&&('force' in Touch.prototype))?'مدعومة':'مش مدعومة'));}catch(e){}
-return o.join(' | ');}catch(e){return ''}})()""")
-
-    /** كل زرار جودة في الصفحة الخضرا: الأتريبيوتس بتاعته (href/value/data-*) ونصه — من غير أي لمس */
-    suspend fun greenButtons(): String = js("""(function(){try{var o=[];
-var els=document.querySelectorAll('a,button,input,div,span,li');
-for(var i=0;i<els.length&&o.length<12;i++){var e=els[i];
-var t=((e.innerText||e.textContent||'')+'').replace(/\\s+/g,' ').trim();
-var at=e.attributes||{};var bag='';
-for(var j=0;j<at.length;j++){var n=at[j].name,v=at[j].value||'';if(n==='class'||n==='style')continue;if(v.length>200)v=v.slice(0,200);bag+=n+'='+v+' ; ';}
-var s=(t+' '+bag).toLowerCase();
-if(!/1080|720|480|360|mp4|m3u8|تحميل|download/.test(s))continue;
-o.push(e.tagName+' | "'+t.slice(0,40)+'" | '+bag.slice(0,220));}
-return o.join('\n');}catch(e){return ''}})()""")
-
     /** اللينك المكتوب في الصفحة: بيتقري كل 1.5ث من غير أي كليك، لحد 30ث */
     private suspend fun pollWrittenLink(web: Web, log: (String) -> Unit, where: String, secs: Int = 30): String {
         val t0 = System.currentTimeMillis()
@@ -1307,8 +1281,6 @@ return o.join('\n');}catch(e){return ''}})()""")
         val dt = if (tapAt > 0) " بعد " + (System.currentTimeMillis() - tapAt) + "ms من لمسة «تحميل»" else ""
         log("📋 اتنسخ تلقائياً" + dt + ": " + u.take(90))
     }
-
-    private suspend fun bodyLen(web: Web): Int = (web.js("(function(){try{return ((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').length+''}catch(e){return '-1'}})()").toIntOrNull() ?: -1)
 
     private suspend fun isStripped(web: Web): Boolean = (web.js("(function(){try{return ((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').length+''}catch(e){return '9999'}})()").toIntOrNull() ?: 9999) < 150
 
@@ -1422,28 +1394,7 @@ return o.join('\n');}catch(e){return ''}})()""")
             val tl = System.currentTimeMillis()
             while (System.currentTimeMillis() - tl < 20_000L && (web.popupsOpened != web.popupsClosed || web.js("(function(){return document.readyState})()") != "complete")) delay(500)
             val T = System.currentTimeMillis()
-            log("صفحة المشاهدة جاهزة (readyState=complete، نوافذ الإعلان مقفولة: " + web.popupsClosed + "/" + web.popupsOpened + ")")
-            log("هوك قبل أي لمس: " + web.installHook())
-            log("مراقب الجدار: " + web.installWallWatch())
-            run {
-                log("اختبار العزل: 12 ثانية من غير أي لمس خالص — بس بقرا طول الصفحة")
-                val tD = System.currentTimeMillis()
-                var prev = -1
-                while (System.currentTimeMillis() - tD < 12_000L) {
-                    val el = ((System.currentTimeMillis() - tD) / 1000).toInt()
-                    val bl = bodyLen(web)
-                    val wc = web.wallCount()
-                    if (el == 0 || el == 1 || el == 3 || el == 5 || el == 10 || (prev > 0 && bl != prev)) {
-                        log("اختبار بدون لمس +" + el + "ث: bodyLen=" + bl + " | الجدار=" + (if (wc > 0) "ظهر" else "لسه") + " | " + web.js("(function(){try{return 'hasFocus='+(document.hasFocus()?'true':'false')+' visibility='+document.visibilityState}catch(e){return '?'}})()"))
-                    }
-                    if (prev > 0 && bl != prev) {
-                        log("⚠ طول الصفحة اتغيّر من غير أي لمس (من " + prev + " لـ " + bl + ") — اللي الهوك سجّله: " + web.hookLog().take(400))
-                    }
-                    prev = bl
-                    delay(1000)
-                }
-                log("خلص اختبار العزل: bodyLen=" + bodyLen(web) + " | الجدار=" + (if (web.wallCount() > 0) "ظهر" else "لسه") + " — " + (if (bodyLen(web) < 150) "الصفحة اتجرّدت لوحدها قبل أي لمس (اللمس مش السبب)" else "الصفحة ثابتة قبل اللمس (اللمس هو السبب)"))
-            }
+            log("صفحة المشاهدة جاهزة (readyState=complete، نوافذ الإعلان مقفولة: " + web.popupsClosed + "/" + web.popupsOpened + ") — بستنى 5ث كاملة قبل الكليك")
             val extra = (0..2500).random().toLong()
             delay(5000L + extra)
             log("هوك المراقبة (قراءة بس): " + web.installHook())
@@ -1459,6 +1410,7 @@ return o.join('\n');}catch(e){return ''}})()""")
             web.strictAds = true
             val tSnap = System.currentTimeMillis()
             if (tapAt == 0L) tapAt = tSnap
+            log("مراقب window.open: " + web.installOpenWatch())
             var snapRaw = ""
             val tab = step(log, "تبويب التحميل", "") {
                 if (attempt == 5) web.clickLabel(listOf("تحميل"))
@@ -1469,6 +1421,20 @@ return o.join('\n');}catch(e){return ''}})()""")
             snapLog(log, snapRaw, cands)
             val po0 = web.popupsOpened
             val wall0 = web.wallCount()
+            run {
+                val to = System.currentTimeMillis()
+                var said = 0
+                while (System.currentTimeMillis() - to < 10_000L) {
+                    val el = ((System.currentTimeMillis() - to) / 1000).toInt()
+                    if (el >= said) {
+                        said = el + 1
+                        log("مراقبة بعد اللمسة +" + el + "ث: الجدار=" + (if (web.wallCount() > wall0) "ظهر" else "لسه") + " | نوافذ مفتوحة=" + (web.popupsOpened - web.popupsClosed) + " | لينك النافذة=" + (if (web.lastPopupUrl.isBlank()) "-" else web.lastPopupUrl.take(40)) + " | قسم التحميل=" + (if (web.pillDump().isNotBlank()) "موجود" else "مش موجود"))
+                    }
+                    if (web.wallCount() > wall0) break
+                    delay(1000)
+                }
+                log("رأي الموقع في نافذته: " + web.openLog().take(300))
+            }
             // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL
             val tp = System.currentTimeMillis()
             log("لمست «تحميل» (محاولة $attempt) — براقب ظهور نافذة الإعلان أو الجدار")
@@ -1544,8 +1510,6 @@ return o.join('\n');}catch(e){return ''}})()""")
         run {
             log("الصفحة الخضرا: مش هلمس أي زرار فيها — هقرا اللينك المكتوب في الصفحة وأاخد أعلى جودة")
             web.greenBoost(log)
-            log("حساسات الجهاز الحقيقية على الصفحة الخضرا: " + web.sensorReport().take(300))
-            log("أزرار الصفحة الخضرا وأتريبيوتسها (من غير لمس): ⏎ " + web.greenButtons().take(900))
             val d = bestFromPage(web, log, "الصفحة الخضرا")
             if (d.isNotBlank() && valid(d, log)) {
                 pillFound.add(Found(kind(d), d, qOf(d), "الصفحة الخضرا"))

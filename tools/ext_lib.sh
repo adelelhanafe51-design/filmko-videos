@@ -84,22 +84,12 @@ PY
       resp="$(curl -sf --retry 2 --retry-delay 3 -F "file=@$f" -F "public_id=$pub" -F "timestamp=$ts" -F "api_key=$ck" -F "signature=$sig" \
         "https://api.cloudinary.com/v1_1/$base/raw/upload")" || return 1
       printf '%s\n' "$(printf '%s' "$resp" | jq -r '.secure_url // empty')" ;;
-    telegram) # cred=bot_token base=chat_id ; parts of 18MiB -> one ref tg://chat/<n>:<fid1>,<fid2>,...
-      local sz tmpd part n=0 fids=""
-      sz="$(stat -c%s "$f")" || return 1
-      [ "$sz" -gt 0 ] || { echo "telegram: empty file" >&2; return 1; }
-      tmpd="$(mktemp -d)" || return 1
-      split -b 18874368 -d -a 3 "$f" "$tmpd/part." || { rm -rf "$tmpd"; return 1; }
-      for part in "$tmpd"/part.*; do
-        resp="$(curl -sf --retry 2 --retry-delay 3 -F "chat_id=$base" -F "document=@$part" \
-          "https://api.telegram.org/bot$cred/sendDocument")" || { rm -rf "$tmpd"; return 1; }
-        fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"
-        [ -n "$fid" ] || { rm -rf "$tmpd"; return 1; }
-        n=$((n+1)); fids="${fids:+$fids,}$fid"
-      done
-      rm -rf "$tmpd"
-      [ "$n" -gt 0 ] || return 1
-      printf '%s\n' "tg://$base/$n:$fids" ;;
+    telegram) # cred=bot_token base=chat_id ; tg://<file_id> ref, resolved to a direct bot-api file url at probe time
+      [ "$(stat -c%s "$f")" -le 52428800 ] || { echo "telegram part >50MB" >&2; return 1; }
+      resp="$(curl -sf --retry 2 --retry-delay 3 -F "chat_id=$base" -F "document=@$f" \
+        "https://api.telegram.org/bot$cred/sendDocument")" || return 1
+      fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"; [ -n "$fid" ] || return 1
+      printf '%s\n' "tg://$base/$fid" ;;
     mediafire) # cred=email:app_id:api_key:password (password last, may contain colons) ; mf://<quickkey> ref, direct_download resolved at probe time
       local mf_em mf_rest mf_aid mf_key mf_pw mf_sig mf_tok mf_ukey mf_i
       mf_em="${cred%%:*}"; mf_rest="${cred#*:}"

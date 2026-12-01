@@ -8,8 +8,8 @@ jobs:
       - name: checkout filmko-source
         uses: actions/checkout@v4
         with:
-          repository: adelelhanafe51-design/filmko-source
-          ref: release-2.8.18
+          repository: maser0000000-cell/filmko-source
+          ref: prep-2.7.10
           token: ${{ secrets.SOURCE_PAT }}
           path: src
       - name: wrangler deploy

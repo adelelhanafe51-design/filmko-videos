@@ -1,0 +1,69 @@
+name: z-src-deep
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: follow candidate sources to a file link and verify bytes (read-only, no proxy, no evasion)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+import urllib.request, urllib.parse, http.cookiejar, re, sys, ssl
+UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.addheaders = [('User-Agent', UA), ('Accept-Language', 'ar,en;q=0.8')]
+def get(u, rng=None, limit=600000):
+    req = urllib.request.Request(u)
+    if rng: req.add_header('Range', rng)
+    try:
+        r = op.open(req, timeout=30)
+        data = r.read(limit)
+        return r.status, r.headers.get('Content-Type',''), r.headers.get('Content-Length',''), r.geturl(), data
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get('Content-Type',''), e.headers.get('Content-Length',''), u, e.read(3000)
+    except Exception as e:
+        return 0, type(e).__name__, '', u, str(e)[:200].encode()
+def txt(b):
+    return b.decode('utf-8','ignore') if isinstance(b,bytes) else str(b)
+Q = urllib.parse.quote('العنكبوت')
+HOSTRE = re.compile(r'https?://([a-z0-9.-]+)', re.I)
+FILEHOST = re.compile(r'(jetload|reva|vk\.com|vk\.video|bysetayico|updown|mediafire|drive\.google|mega\.nz|frdl|filemoon|streamtape|dood|mixdrop|ok\.ru|dailymotion|uqload|vidfast|voe|upstream|hglink|shrink|gdtot|filepress|krakenfiles)', re.I)
+def probe(name, search_url, title_pat):
+    print('#### ' + name)
+    st, ct, cl, u, b = get(search_url)
+    h = txt(b)
+    print(f'SEARCH {st} ct={ct} len={len(h)} url={u} matches={h.count("العنكبوت")} title={re.search(r"<title>([^<]*)", h).group(1)[:60] if re.search(r"<title>([^<]*)", h) else ""}')
+    if st != 200: return
+    links = re.findall(r'href="([^"]+)"', h)
+    cand = [l for l in links if title_pat.search(l) and 'search' not in l and 'find' not in l]
+    cand = list(dict.fromkeys(cand))[:2]
+    print('TITLES ' + str(cand[:2]))
+    for t in cand:
+        if t.startswith('/'):
+            base = '{0.scheme}://{0.netloc}'.format(urllib.parse.urlsplit(u)); t = base + t
+        st2, ct2, cl2, u2, b2 = get(t)
+        p = txt(b2)
+        print(f'PAGE {st2} len={len(p)} url={u2} dlword={p.count("تحميل")} download={p.lower().count("download")}')
+        hosts = {}
+        for hh in HOSTRE.findall(p):
+            hosts[hh] = hosts.get(hh,0)+1
+        print('HOSTS ' + str(sorted(hosts.items(), key=lambda x:-x[1])[:8]))
+        fh = [x for x in HOSTRE.findall(p) if FILEHOST.search(x)]
+        print('FILEHOSTS ' + str(sorted(set(fh))[:8]))
+        dls = [l for l in re.findall(r'href="([^"]+)"', p) if re.search(r'download|%d8%aa%d8%ad%d9%85%d9%8a%d9%84|تحميل', l, re.I) or FILEHOST.search(l)]
+        print('DLLINKS ' + str(dls[:5]))
+        if dls:
+            d = dls[0]
+            if d.startswith('/'):
+                base = '{0.scheme}://{0.netloc}'.format(urllib.parse.urlsplit(u2)); d = base + d
+            st3, ct3, cl3, u3, b3 = get(d, rng='bytes=0-262144')
+            print(f'DL {st3} ct={ct3} clen={cl3} got={len(b3) if isinstance(b3,bytes) else 0} url={u3[:120]}')
+        break
+probe('getcima', 'https://www.getcima.net/search/' + Q + '/', re.compile(r'/watch/|/film|%d9%81%d9%8a%d9%84%d9%85|serial'))
+probe('cimamix', 'https://cimamix.net/?s=' + Q, re.compile(r'/movie|/watch|/film|%d9%81%d9%8a%d9%84%d9%85'))
+probe('arabseed', 'https://www.arabseed.com/?s=' + Q, re.compile(r'/film|/series|movie'))
+PY
+          exit 0

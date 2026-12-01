@@ -63,12 +63,17 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
     /** the site's own popup: real window that loads normally (small panel at the bottom), closed after 5s */
     /** end of run: close every ad window the site opened */
     fun closeAllPopups() {
+        try { popupDialog?.dismiss() } catch (_: Throwable) {}
+        popupDialog = null
         val l = synchronized(popups) { popups.toList().also { popups.clear() } }
         for (pw in l) { try { (pw.parent as? android.view.ViewGroup)?.removeView(pw); pw.stopLoading(); pw.loadUrl("about:blank"); pw.destroy() } catch (_: Throwable) {} }
         if (l.isNotEmpty()) log("قفلت " + l.size + " نافذة إعلان في آخر العملية")
     }
 
     private fun closePopup(pw: WebView) {
+        try { popupDialog?.dismiss() } catch (_: Throwable) {}
+        popupDialog = null
+        popupTitle = null
         try { (pw.parent as? android.view.ViewGroup)?.removeView(pw) } catch (_: Throwable) {}
         synchronized(popups) { popups.remove(pw) }
         try { pw.stopLoading() } catch (_: Throwable) {}
@@ -103,36 +108,81 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
         try { if (android.os.Build.VERSION.SDK_INT >= 29) s.forceDark = WebSettings.FORCE_DARK_OFF } catch (_: Throwable) {}
     }
 
+    private var popupDialog: android.app.Dialog? = null
+    private var popupTitle: android.widget.TextView? = null
+
+    private fun hostOf(u: String): String = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
+
+    /** تركيز و ظهور الصفحة الرئيسية — ده اللي بيقول لنا هل النافذة سحبت التركيز فعلاً */
+    private fun logFocus(tag: String) {
+        val w = wv ?: return
+        try {
+            w.evaluateJavascript("(function(){try{return 'hasFocus='+(document.hasFocus()?'true':'false')+' visibility='+document.visibilityState+' hidden='+document.hidden}catch(e){return '?'}})()") { r ->
+                log("تركيز الصفحة الرئيسية ($tag): " + (r ?: "?").trim('"'))
+            }
+        } catch (_: Throwable) {}
+    }
+
+    /** نافذة الموقع الحقيقية: نافذة مستقلة (Dialog) بنافذتها وتركيزها، زي تاب جديد في كروم */
     private fun openPopup(resultMsg: android.os.Message?): Boolean {
         return try {
-            val main = wv ?: return false
-            val parent = main.parent as? android.widget.FrameLayout ?: return false
+            wv ?: return false
+            logFocus("قبل فتح النافذة")
             val pw = WebView(ctx)
             fullSettings(pw.settings)
             try { CookieManager.getInstance().setAcceptThirdPartyCookies(pw, true) } catch (_: Throwable) {}
             pw.webChromeClient = object : WebChromeClient() {
-                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean { log("نافذة الإعلان طلبت نافذة تانية — بفتحها وبتتقفل مع الباقي"); return openPopup(resultMsg) }
+                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean { log("النافذة طلبت نافذة تانية — بفتحها كمان"); return openPopup(resultMsg) }
             }
             pw.webViewClient = object : WebViewClient() {
                 private var said = false
                 override fun onPageStarted(v: WebView?, url: String?, f: android.graphics.Bitmap?) {
-                    if (!said) { said = true; log("نافذة الإعلان اتفتحت وبتحمّل: " + (try { URL(url ?: "").host } catch (_: Throwable) { url ?: "" })) }
+                    if (!said) { said = true; log("النافذة بتحمّل: " + hostOf(url ?: "")) }
+                    try { popupTitle?.text = hostOf(url ?: "") } catch (_: Throwable) {}
                 }
                 override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                     val u = req?.url?.toString() ?: ""
                     val sch = u.substringBefore(":").lowercase()
-                    if (sch != "http" && sch != "https" && sch != "about" && !u.startsWith("blob:http")) { log("نافذة الإعلان حاولت تفتح تطبيق/بروتوكول — منعتها: " + u.take(40)); return true }
+                    if (sch != "http" && sch != "https" && sch != "about" && !u.startsWith("blob:http")) { log("النافذة حاولت تفتح تطبيق/بروتوكول — منعتها: " + u.take(40)); return true }
                     return false
                 }
             }
-            val h = (ctx.resources.displayMetrics.density * 220).toInt()
-            parent.addView(pw, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, h, android.view.Gravity.BOTTOM))
+            val dm = ctx.resources.displayMetrics
+            val root = android.widget.LinearLayout(ctx)
+            root.orientation = android.widget.LinearLayout.VERTICAL
+            val bar = android.widget.LinearLayout(ctx)
+            bar.orientation = android.widget.LinearLayout.HORIZONTAL
+            bar.setBackgroundColor(0xFF202020.toInt())
+            bar.setPadding(24, 16, 24, 16)
+            val title = android.widget.TextView(ctx)
+            title.setTextColor(0xFFEEEEEE.toInt()); title.textSize = 13f; title.text = "نافذة الموقع"
+            title.layoutParams = android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            popupTitle = title
+            val xb = android.widget.TextView(ctx)
+            xb.text = "✕"; xb.setTextColor(0xFFFFFFFF.toInt()); xb.textSize = 18f; xb.setPadding(24, 0, 24, 0)
+            xb.setOnClickListener { closePopup(pw) }
+            bar.addView(title); bar.addView(xb)
+            root.addView(bar, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+            root.addView(pw, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            val dlg = android.app.Dialog(ctx)
+            dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+            dlg.setContentView(root)
+            dlg.setCanceledOnTouchOutside(false)
+            dlg.show()
+            try {
+                dlg.window?.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, (dm.heightPixels * 0.78).toInt())
+                dlg.window?.setGravity(android.view.Gravity.BOTTOM)
+            } catch (_: Throwable) {}
+            popupDialog = dlg
             synchronized(popups) { popups.add(pw) }
             popupsOpened++
             val t = resultMsg?.obj as? WebView.WebViewTransport
             t?.webView = pw
             resultMsg?.sendToTarget()
+            log("النافذة اتفتحت كنافذة مستقلة حقيقية (Dialog بنافذتها وتركيزها) — هقفلها بعد ~1ث من وصولها لرابط")
             val hd = android.os.Handler(android.os.Looper.getMainLooper())
+            hd.postDelayed({ logFocus("بعد فتح النافذة 400ms") }, 400)
+            hd.postDelayed({ logFocus("بعد فتح النافذة 900ms") }, 900)
             val t0 = System.currentTimeMillis()
             var realSince = 0L
             var closed = false
@@ -144,15 +194,16 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                     val real = u.startsWith("http") || u.startsWith("blob:http")
                     if (real && realSince == 0L) {
                         realSince = System.currentTimeMillis()
-                        log("نافذة الإعلان وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + (try { URL(u.removePrefix("blob:")).host } catch (_: Throwable) { u.take(40) }) + " — هقفلها بعد ~1ث")
+                        log("النافذة وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + hostOf(u) + " — هقفلها بعد ~1.2ث")
                     }
                     val afterReal = if (realSince > 0L) System.currentTimeMillis() - realSince else 0L
-                    if ((realSince > 0L && afterReal >= 1000L) || el >= 3500L) {
+                    if ((realSince > 0L && afterReal >= 1200L) || el >= 4000L) {
                         closed = true
                         popupsClosed++
-                        val why = if (realSince > 0L) "بعد ~1ث من وصول رابط حقيقي (إجمالي " + (el / 1000) + "ث)" else "من غير ما توصل رابط حقيقي خلال " + (el / 1000) + "ث"
+                        val why = if (realSince > 0L) "بعد ~1.2ث من وصول رابط حقيقي (إجمالي " + (el / 1000) + "ث)" else "من غير ما توصل رابط حقيقي خلال " + (el / 1000) + "ث"
                         log("قفلت نافذة الإعلان " + why)
                         closePopup(pw)
+                        hd.postDelayed({ logFocus("بعد قفل النافذة") }, 300)
                     } else hd.postDelayed(this, 200)
                 }
             }
@@ -160,6 +211,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             true
         } catch (_: Throwable) { false }
     }
+
     fun allow(h: String) { if (h.isNotBlank()) okHosts.add(h.lowercase()) }
     fun isAd(h: String): Boolean = adHosts.any { h.contains(it) }
     fun isOk(h: String): Boolean = okHosts.any { h.contains(it) }
@@ -713,7 +765,7 @@ return out.join('\n');})()"""
         if (!site.contains("://")) site = "https://$site"
         site = site.trimEnd('/')
         try { web.allow(URL(site).host.substringAfter("www.")) } catch (_: Throwable) {}
-        srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; wall = false; refreshes = 0; curSrv = "السيرفر الأول"
+        srvOf.clear(); ordOf.clear(); pillFound.clear(); adCloses = 0; wall = false; refreshes = 0; reentries = 0; filmU = ""; curSrv = "السيرفر الأول"
         web.clearSiteData()
         log("بدء: الموقع $site — الأسماء: " + names.joinToString(" | "))
         val rootHtml = step(log, "فتح الرئيسية", "") { web.load("$site/", 2500, 40000) }
@@ -908,29 +960,55 @@ return out.join('\n');})()"""
     }
 
     private var refreshes = 0
+    private var reentries = 0
+    private var filmU = ""
     private suspend fun isStripped(web: Web): Boolean = (web.js("(function(){try{return ((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').length+''}catch(e){return '9999'}})()").toIntOrNull() ?: 9999) < 150
 
-    /** wall or stripped page: reload the saved watching URL, wait until ready, short human pause */
-    private suspend fun recoverWatch(web: Web, log: (String) -> Unit, w0: String): Boolean {
-        if (refreshes >= 3) { log("⛔ وصلت حد الريفرش (3) والصفحة لسه متجرّدة — وقفت"); return false }
-        refreshes++
-        log("الصفحة اتجرّدت أو ظهر الجدار — بعمل ريفرش رقم $refreshes من 3 على: " + w0.take(80))
-        web.load(w0, 2500, 30000)
+    /** صفحة متجرّدة أو جدار: الريفرش مش بينفع (التوكن مربوط بالجلسة وبيروح /home).
+     *  الحل: نرجع لصفحة الفيلم بالرابط ونعيد الدخول لصفحة المشاهدة من جديد. */
+    private suspend fun reenterWatch(web: Web, log: (String) -> Unit): String {
+        if (reentries >= 3) { log("⛔ وصلت حد إعادة الدخول (3) والصفحة لسه بتتجرّد — وقفت"); return "" }
+        reentries++
+        if (filmU.isBlank()) { log("⛔ مش معايا رابط صفحة الفيلم — مش هقدر أدخل صفحة المشاهدة تاني"); return "" }
+        log("إعادة دخول رقم $reentries من 3 — برجع لصفحة الفيلم بالرابط (مش رجوع في التاريخ): " + filmU.take(80))
+        web.load(filmU, 2500, 40000)
         val t0 = System.currentTimeMillis()
         while (System.currentTimeMillis() - t0 < 15_000L && web.js("(function(){return document.readyState})()") != "complete") delay(500)
-        val w = 2000L + (0..1500).random()
-        log("الصفحة جاهزة بعد الريفرش — انتظار قصير " + w + "ms قبل «تحميل»")
-        delay(w)
-        diag(web, log, "بعد الريفرش")
-        val cu = web.url()
-        val wallTxt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'ظاهر':'مش ظاهر'}catch(e){return '?'}})()")
-        log("حالة بعد الريفرش رقم $refreshes: الرابط=" + cu.take(80) + " | الجدار " + wallTxt + " | صفحة متجرّدة=" + isStripped(web))
-        if (!cu.contains("/watching")) {
-            log("⛔ الريفرش ما رجّعش صفحة المشاهدة — الموقع حوّل لـ " + cu.take(70) + " (التوكن مربوط بالجلسة الأصلية). مش هكمل من الرئيسية على إنها صفحة المشاهدة.")
-            wall = true
-            return false
+        diag(web, log, "صفحة الفيلم بعد إعادة الدخول")
+        if (web.js(HUMANJS) == "1") waitHuman(web, log, "صفحة الفيلم")
+        pace(log, 2, "كليك «شاهد وحمل الان» في إعادة الدخول")
+        var c = web.tapLabel(listOf("شاهد وحمل", "شاهد و حمل"))
+        log("كليك «شاهد وحمل الان» (إعادة دخول): " + (if (c.isBlank()) "مش لاقيه" else c.take(140)))
+        delay(3000)
+        drain(web, log, HashMap())
+        if (!web.url().contains("freex2line") && !web.url().contains("redirectingfree") && !web.js(TXTJS).contains("سيتم")) {
+            val c2 = web.clickLabel(listOf("شاهد وحمل", "شاهد و حمل"))
+            log("كليك JS تاني (إعادة دخول): " + c2.take(120))
+            delay(3000)
+            drain(web, log, HashMap())
         }
-        return true
+        log("بعد الكليك في إعادة الدخول: " + web.url().take(90))
+        val s1 = System.currentTimeMillis()
+        var red = false
+        while (System.currentTimeMillis() - s1 < 25_000L) {
+            cleanAds(web, log)
+            val r = web.tapLabel(RED)
+            if (r.isNotBlank() && !r.contains("سيتم")) {
+                log("الزرار الأحمر (إعادة دخول) بعد " + ((System.currentTimeMillis() - s1) / 1000) + "ث: " + r.take(150))
+                red = true
+                break
+            }
+            delay(1000)
+        }
+        if (!red) { log("⛔ الزرار الأحمر ما ظهرش في إعادة الدخول — وقفت"); return "" }
+        val s2 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - s2 < 30_000L && !web.url().contains("/watching")) delay(500)
+        delay(1500)
+        val nu = web.url()
+        val wallTxt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'ظاهر':'مش ظاهر'}catch(e){return '?'}})()")
+        val ok = nu.contains("/watching")
+        log("إعادة الدخول رقم $reentries: " + (if (ok) "وصلت صفحة المشاهدة تاني — " + nu.take(70) else "ما وصلتش /watching — الرابط " + nu.take(70)) + " | الجدار " + wallTxt + " | متجرّدة=" + isStripped(web))
+        return if (ok) nu else ""
     }
 
     private suspend fun diag(web: Web, log: (String) -> Unit, tag: String) {
@@ -1002,7 +1080,7 @@ return out.join('\n');})()"""
         }
         log("ملاحظة: النافذة اللي بتفتح مع «تحميل» الموقع هو اللي بيفتحها، بعد اللمسة بـ0.5-1ث. مفيش نافذة قبل اللمسة — التطبيق مش هيفتح إعلان بنفسه قبل اللمسة. هقفلها بعد ~1ث من فتحها.")
         var opened = false
-        val w0 = web.url()
+        var w0 = web.url()
         fun hostOf(u: String) = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
         for (attempt in 1..5) {
             val tab = step(log, "تبويب التحميل", "") { if (attempt == 5) web.clickLabel(listOf("تحميل")) else web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
@@ -1019,7 +1097,7 @@ return out.join('\n');})()"""
                 val wt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'1':'0'}catch(e){return '0'}})()")
                 if (wt == "1") { wallSeen = true; log("⚠ الجدار ظهر بعد " + (System.currentTimeMillis() - tp) + "ms من لمس «تحميل» (نوافذ اتفتحت " + web.popupsOpened + ")"); break }
             }
-            if (wallSeen) { if (!recoverWatch(web, log, w0)) { wall = true; return }; continue }
+            if (wallSeen) { val nw = reenterWatch(web, log); if (nw.isBlank()) { wall = true; return }; w0 = nw; continue }
             log("نافذة الإعلان الأولى: " + (if (web.popupsOpened > po0) "اتفتحت بعد " + (System.currentTimeMillis() - tp) + "ms من اللمس" else "ما اتفتحتش خلال 14ث"))
             if (web.popupsOpened > po0) {
                 log("الموقع فتح " + (web.popupsOpened - po0) + " نافذة إعلان — هتتقفل بعد ~1ث من فتحها")
@@ -1033,7 +1111,7 @@ return out.join('\n');})()"""
                 if (web.url().substringBefore("#") != w0.substringBefore("#")) { log("برجّع الصفحة المحفوظة (من غير رجوع): " + w0.take(80)); web.load(w0, 2500, 30000) }
                 else log("رجعت على صفحة المشاهدة المحفوظة")
                 diag(web, log, "بعد الرجوع قبل الكليك التاني")
-                if (isStripped(web)) { if (!recoverWatch(web, log, w0)) return; continue }
+                if (isStripped(web)) { val nw = reenterWatch(web, log); if (nw.isBlank()) return; w0 = nw; continue }
                 val wj = 5000L + (0..3500).random()
                 log("انتظار " + wj + "ms قبل كليك «تحميل» التاني (بيتغير كل مرة)")
                 delay(wj)
@@ -1047,7 +1125,7 @@ return out.join('\n');})()"""
                     if (bt == "1") { wallSeen = true; log("⚠ الجدار ظهر بعد " + (System.currentTimeMillis() - tw2) / 1000 + "ث من الكليك التاني (نوافذ اتفتحت " + web.popupsOpened + " واتسوّت " + web.popupsClosed + ")"); break }
                     if (web.pillDump().isNotBlank()) { log("قسم التحميل اتفتح بعد " + (System.currentTimeMillis() - tw2) / 1000 + "ث"); break }
                 }
-                if (wallSeen) { if (!recoverWatch(web, log, w0)) { wall = true; return }; continue }
+                if (wallSeen) { val nw = reenterWatch(web, log); if (nw.isBlank()) { wall = true; return }; w0 = nw; continue }
             }
             web.allowNav = true
             var left = false
@@ -1069,7 +1147,7 @@ return out.join('\n');})()"""
             log("تأكيد فتح قسم التحميل: " + (if (opened) "اتفتح (" + pd.split("\n").size + " زرار جودة)" else "لسه مفتحش"))
             if (opened) break
             diag(web, log, "القسم لسه مفتحش")
-            if (isStripped(web)) { if (!recoverWatch(web, log, w0)) return; continue }
+            if (isStripped(web)) { val nw = reenterWatch(web, log); if (nw.isBlank()) return; w0 = nw; continue }
             log("القسم لسه مفتحش — بستنى 5ث وبحاول تاني")
             delay(5000)
         }
@@ -1202,6 +1280,7 @@ return out.join('\n');})()"""
         log("البوابة: أنا على " + web.url().take(90))
         log("مراقبة window.open: " + web.js(OPENJS))
         val filmUrl = web.url()
+        filmU = filmUrl
         val l1 = listOf("شاهد وحمل", "شاهد و حمل")
         log("الشاشة: " + web.js("(function(){return window.innerWidth+'x'+window.innerHeight+' CSS px, dpr '+window.devicePixelRatio})()") + " — WebView " + (web.wv?.width ?: 0) + "x" + (web.wv?.height ?: 0) + " px")
         pace(log, 2, "الخطوة 1/6 كليك «شاهد وحمل الان» على صفحة الفيلم")

@@ -75,7 +75,7 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                 override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                     val u = req?.url?.toString() ?: ""
                     val sch = u.substringBefore(":").lowercase()
-                    if (sch != "http" && sch != "https" && sch != "about") { log("نافذة الإعلان حاولت تفتح تطبيق/بروتوكول — منعتها: " + u.take(40)); return true }
+                    if (sch != "http" && sch != "https" && sch != "about" && !u.startsWith("blob:http")) { log("نافذة الإعلان حاولت تفتح تطبيق/بروتوكول — منعتها: " + u.take(40)); return true }
                     return false
                 }
             }
@@ -86,12 +86,28 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             val t = resultMsg?.obj as? WebView.WebViewTransport
             t?.webView = pw
             resultMsg?.sendToTarget()
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                try { (pw.parent as? android.view.ViewGroup)?.removeView(pw); pw.stopLoading(); pw.loadUrl("about:blank"); pw.destroy() } catch (_: Throwable) {}
-                synchronized(popups) { popups.remove(pw) }
-                popupsClosed++
-                log("قفلت نافذة الإعلان بعد 5 ثواني")
-            }, 5000)
+            val hd = android.os.Handler(android.os.Looper.getMainLooper())
+            val t0 = System.currentTimeMillis()
+            var realSince = 0L
+            var blankLogged = false
+            val tick = object : Runnable {
+                override fun run() {
+                    val el = System.currentTimeMillis() - t0
+                    val u = try { pw.url ?: "" } catch (_: Throwable) { "" }
+                    val real = u.startsWith("http") || u.startsWith("blob:http")
+                    if (real && realSince == 0L) { realSince = System.currentTimeMillis(); log("نافذة الإعلان وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + (try { URL(u.removePrefix("blob:")).host } catch (_: Throwable) { u.take(40) })) }
+                    if (!real && el >= 2000 && !blankLogged && (el / 2000) % 1L == 0L) { }
+                    if (el % 2000 < 700 || el < 700) log("نافذة الإعلان +" + (el / 1000) + "ث: " + (if (u.isBlank()) "(فاضي)" else u.take(70)) + (if (real) "" else " — لسه مش رابط حقيقي"))
+                    val doneReal = real && System.currentTimeMillis() - realSince >= 5000
+                    if (doneReal || el >= 15000) {
+                        try { (pw.parent as? android.view.ViewGroup)?.removeView(pw); pw.stopLoading(); pw.loadUrl("about:blank"); pw.destroy() } catch (_: Throwable) {}
+                        synchronized(popups) { popups.remove(pw) }
+                        popupsClosed++
+                        log("قفلت نافذة الإعلان بعد " + (el / 1000) + "ث (" + (if (doneReal) "5ث بعد رابط حقيقي" else "الحد الأقصى 15ث، فضلت " + (if (real) "حقيقية" else "فاضية")) + ")")
+                    } else hd.postDelayed(this, 600)
+                }
+            }
+            hd.postDelayed(tick, 600)
             true
         } catch (_: Throwable) { false }
     }
@@ -142,8 +158,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             private fun block(u: String): Boolean {
                 val sch = u.substringBefore(":").lowercase()
                 if (sch == "about" || sch == "javascript") return false
-                if (sch != "http" && sch != "https") { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
-                val h = try { URL(u).host.lowercase() } catch (_: Throwable) { "" }
+                if (sch != "http" && sch != "https" && !u.startsWith("blob:http")) { log("منعت تحويل لتطبيق/بروتوكول: " + u.take(60)); return true }
+                val h = try { URL(u.removePrefix("blob:")).host.lowercase() } catch (_: Throwable) { "" }
                 if (allowNav && h.isNotBlank()) { log("تحويل عادي (زي المتصفح) مسموح مؤقتاً: " + h); return false }
                 if (isAd(h) || !isOk(h)) { log("منعت تحويل خارجي/إعلان: " + h); return true }
                 return false
@@ -883,7 +899,13 @@ return out.join('\n');})()"""
                 pace(log, 5, "تبويب «تحميل» تاني بعد قفل نافذة الإعلان")
                 step(log, "تبويب التحميل", "") { web.tapTopTab().ifBlank { web.tapLabel(listOf("التحميل")) } }
                 log("كليك «تحميل» تاني بعد قفل الإعلان")
-                delay(2500)
+                val tw2 = System.currentTimeMillis()
+                while (System.currentTimeMillis() - tw2 < 12_000L) {
+                    delay(1000)
+                    val bt = web.js("(function(){try{return (document.body.innerText||'').indexOf('النوافذ المنبثقة مقفولة')>=0?'1':'0'}catch(e){return '0'}})()")
+                    if (bt == "1") { wall = true; log("⛔ الجدار ظهر بعد " + (System.currentTimeMillis() - tw2) / 1000 + "ث من الكليك التاني، ونوافذ اتفتحت " + web.popupsOpened + " واتقفلت " + web.popupsClosed + " — وقفت"); return }
+                    if (web.pillDump().isNotBlank()) { log("قسم التحميل اتفتح بعد " + (System.currentTimeMillis() - tw2) / 1000 + "ث"); break }
+                }
             }
             web.allowNav = true
             var left = false

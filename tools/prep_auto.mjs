@@ -51,8 +51,10 @@ for (const j of jobs) {
   if (!checked.length) { await note('failed', { note: sv('كل اللينكات اللي لقاها مش شغالة') }); console.log(jid, 'no live links'); continue; }
   checked.sort((a, b) => b.q - a.q);
 
-  // dedupe (movies must not duplicate an existing title)
-  const all = await fs.listDocs('titles', 300).catch(() => []);
+  // dedupe (movies must not duplicate an existing title) — لو المكتبة مش متاحة نؤجل الوظيفة للدورة الجاية بدل ما نعمل تكرار
+  let all;
+  try { all = await fs.listDocs('titles', 300); }
+  catch (e) { console.log(jid, 'library unreachable, retry next cycle:', String(e.message).slice(0, 80)); continue; }
   const dup = all.find((d) => intField(d, 'tmdbId') === tmdbId && strField(d, 'type') === (ctype === 'tv' ? 'series' : 'movie'));
   if (dup && ctype !== 'tv') { await note('failed', { note: sv('موجود في المكتبة أصلًا') }); console.log(jid, 'duplicate movie'); continue; }
 
@@ -69,7 +71,9 @@ for (const j of jobs) {
     const have = new Set();
     const exist = all.find((d) => intField(d, 'tmdbId') === tmdbId && strField(d, 'type') === 'series');
     if (exist) {
-      const eps = await fs.listDocs('titles/' + docId(exist) + '/episodes', 500).catch(() => []);
+      let eps;
+      try { eps = await fs.listDocs('titles/' + docId(exist) + '/episodes', 500); }
+      catch (e) { console.log(jid, 'episodes index unreachable, retry next cycle:', String(e.message).slice(0, 80)); continue; }
       for (const d of eps) { const m = docId(d).match(/^s(\d+)e(\d+)$/i); if (m) have.add((+m[1]) + ':' + (+m[2])); }
     }
     pick = [...byEp.values()].filter((l) => !have.has(l.s + ':' + l.e)).sort((a, b) => (a.s - b.s) || (a.e - b.e));

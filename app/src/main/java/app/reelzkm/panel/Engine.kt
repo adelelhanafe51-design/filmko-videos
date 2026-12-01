@@ -285,8 +285,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
                         realSince = System.currentTimeMillis()
                         log("النافذة وصلت لرابط حقيقي بعد " + (el / 1000) + "ث: " + hostOf(u) + " — هستنى صفحتها تخلص تحميل الأول")
                     }
-                    val loadedFor = if (popupLoaded && realSince > 0L) System.currentTimeMillis() - realSince else 0L
-                    if ((popupLoaded && realSince > 0L && loadedFor >= 1500L) || el >= 8000L) {
+                    val afterReal = if (realSince > 0L) System.currentTimeMillis() - realSince else 0L
+                    if ((realSince > 0L && afterReal >= 1200L) || el >= 4000L) {
                         closed = true
                         popupsClosed++
                         val why = if (realSince > 0L) "بعد ~1.2ث من وصول رابط حقيقي (إجمالي " + (el / 1000) + "ث)" else "من غير ما توصل رابط حقيقي خلال " + (el / 1000) + "ث"
@@ -370,8 +370,8 @@ class Web(private val ctx: Context, private val log: (String) -> Unit) {
             override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
                 val u = try { req?.url?.toString() ?: "" } catch (_: Throwable) { "" }
                 val host = try { req?.url?.host?.lowercase() ?: "" } catch (_: Throwable) { "" }
-                if (host.isNotBlank() && isAd(host)) {
-                    if (blockedHosts.add(host) && blockedHosts.size <= 12) log("حجب طلب إعلان (مشدد): " + host)
+                if (host.isNotBlank() && (isAd(host) || (strictAds && !isOk(host)))) {
+                    if (blockedHosts.add(host) && blockedHosts.size <= 12) log((if (strictAds) "حجب مشدد (خطوة التحميل): " else "حجب طلب إعلان: ") + host)
                     return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
                 }
                 if (u.isNotBlank()) {
@@ -563,6 +563,29 @@ window.__op.push(Math.round((Date.now()-t0)/100)/10+'ث closed='+c);}catch(e){}}
 [100,300,600,1200,2500,4000,6000].forEach(function(d){setTimeout(chk,d);});
 return w;};return 'ok';}catch(e){return 'err'}})()""")
     suspend fun openLog(): String = js("(function(){try{return (window.__op||[]).join(' | ')}catch(e){return ''}})()")
+
+    /** حساسات الجهاز الحقيقية: بنقول بس إيه اللي الصفحة شايفاه (مفيش أي قراءة مزيفة) */
+    suspend fun sensorReport(): String = js("""(function(){try{var o=[];
+o.push('لمس='+(('ontouchstart' in window)?'نعم':'لأ')+' maxTouchPoints='+(navigator.maxTouchPoints||0));
+o.push('DeviceMotionEvent='+(('DeviceMotionEvent' in window)?'موجود':'مش موجود'));
+o.push('DeviceOrientationEvent='+(('DeviceOrientationEvent' in window)?'موجود':'مش موجود'));
+o.push('حركة='+(('ondevicemotion' in window)?'نعم':'لأ')+' ميل='+(('ondeviceorientation' in window)?'نعم':'لأ'));
+o.push('أنوية='+(navigator.hardwareConcurrency||'?'));
+o.push('شاشة='+screen.width+'x'+screen.height+' dpr='+(window.devicePixelRatio||1));
+try{o.push('قوة اللمس='+((typeof Touch!=='undefined'&&Touch.prototype&&('force' in Touch.prototype))?'مدعومة':'مش مدعومة'));}catch(e){}
+return o.join(' | ');}catch(e){return ''}})()""")
+
+    /** كل زرار جودة في الصفحة الخضرا: الأتريبيوتس بتاعته (href/value/data-*) ونصه — من غير أي لمس */
+    suspend fun greenButtons(): String = js("""(function(){try{var o=[];
+var els=document.querySelectorAll('a,button,input,div,span,li');
+for(var i=0;i<els.length&&o.length<12;i++){var e=els[i];
+var t=((e.innerText||e.textContent||'')+'').replace(/\s+/g,' ').trim();
+var at=e.attributes||{};var bag='';
+for(var j=0;j<at.length;j++){var n=at[j].name,v=at[j].value||'';if(n==='class'||n==='style')continue;if(v.length>200)v=v.slice(0,200);bag+=n+'='+v+' ; ';}
+var s=(t+' '+bag).toLowerCase();
+if(!/1080|720|480|360|mp4|m3u8|تحميل|download/.test(s))continue;
+o.push(e.tagName+' | "'+t.slice(0,40)+'" | '+bag.slice(0,220));}
+return o.join('\n');}catch(e){return ''}})()""")
 
     /** مراقب الجدار: يسجّل كل ظهور بوقته ويخفي العنصر بصرياً (اللوج بيفضل يقول الحقيقة) */
     suspend fun installWallWatch(): String = js(WALLJS)
@@ -1068,6 +1091,7 @@ return out.join('\n');})()"""
         if (u.contains("jetload") || web.url().contains("jetload")) {
             val pageTxt = web.js("(function(){try{return ((document.body.innerText||'')+'').replace(/\\s+/g,' ').slice(0,400)}catch(e){return ''}})()")
             log("صفحة jetload: " + pageTxt.take(200))
+            log("حساسات الجهاز الحقيقية على jetload: " + web.sensorReport().take(300))
             val toks = nameTokens(pageTxt)
             log("كلمات اسم الملف اللي هستخدمها للمطابقة: " + toks.take(8).joinToString(" "))
             val d0 = bestFromPage(web, log, "jetload أول ما الصفحة فتحت")
@@ -1421,20 +1445,6 @@ return out.join('\n');})()"""
             snapLog(log, snapRaw, cands)
             val po0 = web.popupsOpened
             val wall0 = web.wallCount()
-            run {
-                val to = System.currentTimeMillis()
-                var said = 0
-                while (System.currentTimeMillis() - to < 10_000L) {
-                    val el = ((System.currentTimeMillis() - to) / 1000).toInt()
-                    if (el >= said) {
-                        said = el + 1
-                        log("مراقبة بعد اللمسة +" + el + "ث: الجدار=" + (if (web.wallCount() > wall0) "ظهر" else "لسه") + " | نوافذ مفتوحة=" + (web.popupsOpened - web.popupsClosed) + " | لينك النافذة=" + (if (web.lastPopupUrl.isBlank()) "-" else web.lastPopupUrl.take(40)) + " | قسم التحميل=" + (if (web.pillDump().isNotBlank()) "موجود" else "مش موجود"))
-                    }
-                    if (web.wallCount() > wall0) break
-                    delay(1000)
-                }
-                log("رأي الموقع في نافذته: " + web.openLog().take(300))
-            }
             // popup cycle: let the site open its ad window, wait until all are closed (5s each), return to the saved watching URL
             val tp = System.currentTimeMillis()
             log("لمست «تحميل» (محاولة $attempt) — براقب ظهور نافذة الإعلان أو الجدار")
@@ -1510,6 +1520,8 @@ return out.join('\n');})()"""
         run {
             log("الصفحة الخضرا: مش هلمس أي زرار فيها — هقرا اللينك المكتوب في الصفحة وأاخد أعلى جودة")
             web.greenBoost(log)
+            log("حساسات الجهاز الحقيقية على الصفحة الخضرا: " + web.sensorReport().take(300))
+            log("أزرار الصفحة الخضرا وأتريبيوتسها (من غير لمس): ⏎ " + web.greenButtons().take(900))
             val d = bestFromPage(web, log, "الصفحة الخضرا")
             if (d.isNotBlank() && valid(d, log)) {
                 pillFound.add(Found(kind(d), d, qOf(d), "الصفحة الخضرا"))

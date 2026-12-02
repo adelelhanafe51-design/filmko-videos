@@ -9,7 +9,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: adelelhanafe51-design/filmko-source
-          ref: worker-jwks-auth-fix
+          ref: main
           token: ${{ secrets.SOURCE_PAT }}
           path: src
       - name: wrangler deploy

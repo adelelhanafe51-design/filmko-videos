@@ -1,0 +1,24 @@
+name: db-fix
+# إصلاحات طبقة البيانات: عنوان موجود في البديل بس، أرقام الروابط القصيرة، بوابة التحديث على البديل، وفحص المرايا غير المستخدمة.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "all | copy | qn | altcfg | orphans"
+        type: string
+        default: "all"
+permissions:
+  contents: read
+jobs:
+  fix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - run: python3 tools/db_fix.py "${{ inputs.mode }}"

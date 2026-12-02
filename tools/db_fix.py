@@ -1,0 +1,146 @@
+import json, os, sys, time, urllib.request, urllib.parse, urllib.error, re
+import jwt
+
+SA = json.loads(os.environ['FIREBASE_SA'])
+now = int(time.time())
+claim = {'iss': SA['client_email'], 'scope': 'https://www.googleapis.com/auth/datastore',
+         'aud': 'https://oauth2.googleapis.com/token', 'iat': now, 'exp': now + 3600}
+body = urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                               'assertion': jwt.encode(claim, SA['private_key'], algorithm='RS256')}).encode()
+T = json.load(urllib.request.urlopen(urllib.request.Request('https://oauth2.googleapis.com/token', data=body), timeout=30))['access_token']
+H = {'Authorization': 'Bearer ' + T, 'Content-Type': 'application/json'}
+B = 'https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents'
+MAIN, ALT = 'filmko-main', 'filmko-alt'
+RX = re.compile(r'^flk://([a-z0-9]+)/')
+MODE = sys.argv[1] if len(sys.argv) > 1 else 'all'
+
+
+def call(method, u, data=None):
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(u, data=json.dumps(data).encode() if data is not None else None, headers=H, method=method), timeout=60)
+        raw = r.read()
+        return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.load(e)
+        except Exception:
+            return e.code, {}
+
+
+def all_docs(p, cid):
+    out, page = {}, None
+    while True:
+        u = (B % p) + '/' + cid + '?pageSize=300' + ('&pageToken=' + urllib.parse.quote(page) if page else '')
+        s, j = call('GET', u)
+        if s != 200:
+            break
+        for d in j.get('documents', []):
+            out[d['name'].split('/')[-1]] = d.get('fields') or {}
+        page = j.get('nextPageToken')
+        if not page:
+            break
+    return out
+
+
+def get_doc(p, cid, did):
+    s, j = call('GET', (B % p) + f'/{cid}/{urllib.parse.quote(did)}')
+    return (j.get('fields') or {}) if s == 200 else None
+
+
+def put(p, cid, did, fields):
+    return call('PATCH', (B % p) + f'/{cid}/{urllib.parse.quote(did)}', {'fields': fields})[0] == 200
+
+
+def qn_of(fields):
+    return int((fields or {}).get('qn', {}).get('integerValue') or 0)
+
+
+# ---------- 1) the title that exists only on the alternate: bring it to the primary ----------
+if MODE in ('all', 'copy'):
+    src = get_doc(ALT, 'titles', 'mx4xms6zxkep')
+    have = get_doc(MAIN, 'titles', 'mx4xms6zxkep')
+    if src is None:
+        print('copy: nothing on the alternate to copy')
+    elif have is not None:
+        print('copy: already on the primary, left alone')
+    else:
+        ok = put(MAIN, 'titles', 'mx4xms6zxkep', src)
+        print('copy: mx4xms6zxkep -> primary', 'OK' if ok else 'FAILED')
+        print('copy: fields', sorted(src.keys()))
+
+# ---------- 2) short link numbers: give every title on the primary one, never reusing a number ----------
+if MODE in ('all', 'qn'):
+    titles = all_docs(MAIN, 'titles')
+    used = {qn_of(f) for f in titles.values() if qn_of(f)}
+    nxt = max(used or {0}) + 1
+    fixed = []
+    for tid in sorted(titles):
+        if qn_of(titles[tid]):
+            continue
+        while nxt in used:
+            nxt += 1
+        ok = put(MAIN, 'titles', tid, {**titles[tid], 'qn': {'integerValue': str(nxt)}})
+        if ok:
+            fixed.append((tid, nxt))
+            used.add(nxt)
+            nxt += 1
+    print(f'qn: had {len([t for t in titles if qn_of(titles[t])])} of {len(titles)} numbered; assigned {len(fixed)} -> {fixed}')
+    print('qn: numbers now in use', sorted(used))
+
+# ---------- 3) the update gate on the alternate must equal the primary ----------
+if MODE in ('all', 'altcfg'):
+    m = get_doc(MAIN, 'config', 'app') or {}
+    a = get_doc(ALT, 'config', 'app') or {}
+    keys = ['latestCode', 'latestName', 'minCode', 'apkSize', 'apkSha256', 'certSha256', 'notesAr', 'notesInternal', 'apkUrl', 'apkUrl2', 'apkUrls']
+    diff = [k for k in keys if json.dumps(m.get(k), sort_keys=True) != json.dumps(a.get(k), sort_keys=True)]
+    print('altcfg: differs in', diff)
+    if diff:
+        patch = {k: m[k] for k in diff if k in m}
+        ok = put(ALT, 'config', 'app', {**a, **patch})
+        after = get_doc(ALT, 'config', 'app') or {}
+        same = all(json.dumps(after.get(k), sort_keys=True) == json.dumps(m.get(k), sort_keys=True) for k in keys if k in m)
+        print('altcfg: write', 'OK' if ok else 'FAILED', '| now equal:', same)
+        print('altcfg: alt latestCode', (after.get('latestCode') or {}).get('integerValue'), 'minCode', (after.get('minCode') or {}).get('integerValue'))
+
+# ---------- 4) unreferenced mirror ids: do the files still exist? (read-only) ----------
+if MODE in ('all', 'orphans'):
+    for proj in (MAIN, ALT):
+        titles = all_docs(proj, 'titles')
+        ids = set()
+        for tid, f in titles.items():
+            for v in f.values():
+                m2 = RX.match(v.get('stringValue', '') or '')
+                if m2:
+                    ids.add(m2.group(1))
+            eps = all_docs(f'{proj}/titles/{tid}/episodes'.replace(proj + '/', ''), 'episodes') if False else {}
+        vm = all_docs(proj, 'vmirrors')
+        orphan = sorted(set(vm) - ids)
+        live = 0; dead = 0; unknown = 0; samples = []
+        for oid in orphan:
+            urls = []
+            for k, v in (vm[oid] or {}).items():
+                for s in v.get('arrayValue', {}).get('values', []):
+                    u = s.get('stringValue', '')
+                    if u.startswith('http'):
+                        urls.append(u)
+            if not urls:
+                unknown += 1
+                continue
+            ok = False
+            for u in urls[:2]:
+                try:
+                    r = urllib.request.urlopen(urllib.request.Request(u, headers={'Range': 'bytes=0-0', 'User-Agent': 'filmko-audit'}), timeout=20)
+                    if r.status in (200, 206):
+                        ok = True
+                    r.close()
+                except Exception:
+                    pass
+            if ok:
+                live += 1
+                if len(samples) < 5:
+                    samples.append((oid, urls[0][:70]))
+            else:
+                dead += 1
+        print(f'orphans {proj}: {len(orphan)} unreferenced | file still there: {live} | file gone: {dead} | no direct url: {unknown}')
+        for s in samples:
+            print('   live sample', s)

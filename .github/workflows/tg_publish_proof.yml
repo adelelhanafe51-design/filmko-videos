@@ -1,14 +1,20 @@
 name: tg-publish-proof
-# Proof run for the telegram target in tools/publish_ext.sh: real clip, real upload, real read-back
+# Proof run for the telegram target in tools/publish_ext.sh: a real clip, a real upload, read-back
 # verification, then the normal registration and cleanup. Telegram is the only target here, so
 # MIN_COPIES=1 and the deletion gate rests on the read-back hash of the uploaded bytes.
-run-name: tg-publish-proof ${{ inputs.id }}
+# It runs on a push to this branch because GitHub only registers a workflow that exists on the default
+# branch for workflow_dispatch; the paths filter keeps it to changes of the workflow file itself.
+run-name: tg-publish-proof ${{ github.event.inputs.id || 'tstwings1927' }}
 on:
+  push:
+    branches: [tg-publish]
+    paths:
+      - '.github/workflows/tg_publish_proof.yml'
   workflow_dispatch:
     inputs:
       id:
         description: video id (from the v-<id> release, already encrypted)
-        required: true
+        required: false
       doc_path:
         description: Firestore doc path to patch (episode shape) - leaves the catalog alone
         required: false
@@ -18,7 +24,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: tg-publish-proof-${{ inputs.id }}
+  group: tg-publish-proof
   cancel-in-progress: false
 jobs:
   publish:
@@ -26,10 +32,10 @@ jobs:
     timeout-minutes: 300
     env:
       GH_TOKEN: ${{ github.token }}
-      ID: ${{ inputs.id }}
-      DOC_PATH: ${{ inputs.doc_path }}
+      ID: ${{ github.event.inputs.id || 'tstwings1927' }}
+      DOC_PATH: ${{ github.event.inputs.doc_path || 'titles/tstwings1927/episodes/s01e001' }}
       DRY_RUN: "0"
-      MIN_COPIES: ${{ inputs.min_copies }}
+      MIN_COPIES: ${{ github.event.inputs.min_copies || '1' }}
       REPO: ${{ github.repository }}
       EXT_TARGETS: telegram|tg0|${{ secrets.TG_BOT_TOKEN }}|${{ secrets.TG_CHAT_ID }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
@@ -44,8 +50,10 @@ jobs:
       - name: keep the vmirrors payload and the refs for the record
         if: always()
         run: |
-          echo "== work/res mirrors =="
+          echo "== mirrors payload (what goes into vmirrors) =="
           cat work/mirrors_merged.json 2>/dev/null || true
           echo
           echo "== refs per file =="
           for f in work/res/*.urls; do [ -f "$f" ] && { echo "-- $f"; cat "$f"; echo; }; done
+          echo "== disk =="
+          df -h / | tail -1

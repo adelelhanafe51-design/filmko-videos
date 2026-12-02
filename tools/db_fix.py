@@ -452,6 +452,9 @@ if MODE == 'cfgdocs':
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}
+    # snapshot of hub/provider_state taken at 04:00:51 EET before the first write, for keys that write dropped
+    SNAP = {'kdrive': True, 'mediafire': True, 'pcloud': False, 'gitlab': True, 'huggingface': True,
+            'cloudinary': True, 'telegram-stream': True, 'pixeldrain': True}
     bad = []
     for proj in (MAIN, ALT):
         before = get_doc(proj, 'hub', 'provider_state') or {}
@@ -459,6 +462,10 @@ if MODE == 'prov':
         print(proj, 'BEFORE', json.dumps(fb, ensure_ascii=False))
         # a PATCH without an update mask replaces the whole document, so carry every existing key over
         fields = dict(before)
+        for k, v in SNAP.items():
+            if k not in fields:
+                fields[k] = {'booleanValue': v}
+                print(proj, 'RESTORE', k, '=', v)
         for k, v in want.items():
             fields[k] = {'booleanValue': v}
         ok = put(proj, 'hub', 'provider_state', fields)

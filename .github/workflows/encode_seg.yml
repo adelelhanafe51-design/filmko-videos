@@ -16,6 +16,7 @@ on:
       item_id: { description: item id in the job, required: false }
       sources: { description: extra mirror URLs one per line, required: false }
       referer: { description: Referer header, required: false }
+      preset: { description: x264 preset (default veryfast), required: false }
 permissions:
   contents: write
 concurrency:
@@ -38,6 +39,7 @@ jobs:
       ITEM_ID: ${{ inputs.item_id }}
       SOURCES: ${{ inputs.sources }}
       REFERER: ${{ inputs.referer }}
+      PRESET: ${{ inputs.preset }}
       SEAL_KEY: ${{ secrets.SEAL_KEY }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
     steps:
@@ -104,13 +106,14 @@ jobs:
               if [ "$H" -le "$q" ]; then echo "scale=-2:-2"; else echo "scale=-2:$q"; fi
             fi
           }
+          PX="${PRESET:-veryfast}"; echo "x264 preset: $PX"
           NS=$(echo $QUALS | wc -w)
           FC="[0:v:0]split=$NS"; i=0; for q in $QUALS; do FC="$FC[s$i]"; i=$((i+1)); done
           i=0; ARGS=()
           for q in $QUALS; do
             FC="$FC;[s$i]$(sf "$q")[v$i]"
             if [ "$q" = 1080 ] && [ -n "$BR1080" ]; then RC=(-b:v "$BR1080" -maxrate "$BR1080" -bufsize "$((BR1080*2))"); else RC=(-crf 23); fi
-            ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast "${RC[@]}" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/seg-$q-$IDX.mp4")
+            ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset "$PX" "${RC[@]}" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/seg-$q-$IDX.mp4")
             i=$((i+1))
           done
           TIME=(-ss "$START"); [ "$LEN" -gt 0 ] && TIME+=(-t "$LEN")

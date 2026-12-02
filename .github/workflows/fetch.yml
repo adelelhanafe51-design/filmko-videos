@@ -31,6 +31,12 @@ on:
       test_mode:
         description: "1 = do not dispatch publish after the release (measurement only)"
         required: false
+      quals:
+        description: "override the quality ladder, space separated (testing only)"
+        required: false
+      preset:
+        description: "x264 preset override, default veryfast (testing only)"
+        required: false
 permissions:
   contents: write
   actions: write
@@ -47,6 +53,8 @@ jobs:
       IN_URL: ${{ inputs.url }}
       PAR_TEST: ${{ inputs.parallel_test }}
       TEST_MODE: ${{ inputs.test_mode }}
+      PRESET: ${{ inputs.preset }}
+      QUALS_OVR: ${{ inputs.quals }}
       VID: ${{ inputs.id }}
       JOB_ID: ${{ inputs.job_id }}
       ITEM_ID: ${{ inputs.item_id }}
@@ -186,6 +194,8 @@ jobs:
             if [ "$H" -ge "$q" ] || [ "$W" -ge $((w - 64)) ]; then QS="$QS $q"; fi
           done
           if [ -z "$QS" ]; then QS="$H"; fi
+          if [ -n "${QUALS_OVR:-}" ]; then QS=" $(printf '%s' "$QUALS_OVR" | tr -s ' ')"; echo "qualities overridden: $QS"; fi
+          PX="${PRESET:-veryfast}"; echo "x264 preset: $PX"
           echo "qualities:$QS"
           # فلتر التصغير: للأفلام العريضة بالعرض (يحافظ على النسبة)، وللفيديو الطولي بالارتفاع
           sf() {
@@ -249,7 +259,7 @@ jobs:
               disp=0
               for ((si=0; si<NSEG; si++)); do
                 sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
-                sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
+                sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}" -f preset="$PX")
                 if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
                 [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
                 gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}" && disp=$((disp+1)) || echo "slice $si dispatch failed"
@@ -274,7 +284,7 @@ jobs:
                       rid="$(gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 60 --json displayTitle,databaseId -q "[.[]|select(.displayTitle|test(\"encode-seg $VID $si\\$\"))]|(.[0]//{})|(.databaseId//\"\")" 2>/dev/null || echo "")"
                       if [ -n "$rid" ]; then gh run cancel "$rid" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && echo "killed stalled slice $si (run $rid)" || true; fi
                       sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
-                      sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
+                      sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}" -f preset="$PX")
                       if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
                       [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
                       if gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}"; then SAT[$si]=1; echo "re-dispatched slice $si (one retry only)"; lastchg=$(date +%s); fi
@@ -311,7 +321,7 @@ jobs:
           NS=$(echo $SMALL | wc -w)
           if [ "$NS" -ge 2 ] && [ "${SEGDONE:-0}" != 1 ]; then
             FC="[0:v:0]split=$NS"; i=0; for q in $SMALL; do FC="$FC[s$i]"; i=$((i+1)); done; FC="$FC"
-            i=0; ARGS=(); for q in $SMALL; do FC="$FC;[s$i]$(sf "$q")[v$i]"; ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.mp4"); i=$((i+1)); done
+            i=0; ARGS=(); for q in $SMALL; do FC="$FC;[s$i]$(sf "$q")[v$i]"; ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset "$PX" -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.mp4"); i=$((i+1)); done
             echo "fast path: one decode for:$SMALL"
             if ffmpeg -nostdin -loglevel error -y -i work/src.bin -filter_complex "$FC" "${ARGS[@]}"; then
               for q in $SMALL; do fast_ok "work/$VID-$q.mp4" || { echo "quality $q mismatch, will re-encode"; rm -f "work/$VID-$q.mp4"; }; done
@@ -323,14 +333,14 @@ jobs:
             if [ -s "$out" ]; then echo "$q already produced (fast path)"
             elif [ "$q" = "1080" ] && [ "${FIT1080:-0}" = 1 ] && [ "${SRC_DUR:-0}" -gt 0 ]; then
               BR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000; [ "$BR" -le 8000000 ] || BR=8000000
-              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset "$PX" -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
                 || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
             elif [ "$q" = "2160" ]; then
               ffmpeg -nostdin -loglevel error -y -i work/src.bin -c:v copy -c:a aac -b:a 160k -movflags +faststart "$out" \
-                || ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+                || ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset "$PX" -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
                 || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
             else
-              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset "$PX" -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
                 || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
             fi
             S="$(stat -c %s "$out")"
@@ -341,7 +351,7 @@ jobs:
               if [ "$DUR" -gt 0 ]; then
                 BR=$(( (1850000000 * 8 / DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000
                 echo "$q is $S bytes: re-encoding at ${BR} bps to fit 2GB"
-                ffmpeg -nostdin -loglevel error -y -i "$SRC" -vf "$(sf "$q")" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out"
+                ffmpeg -nostdin -loglevel error -y -i "$SRC" -vf "$(sf "$q")" -c:v libx264 -preset "$PX" -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out"
               fi
               S="$(stat -c %s "$out")"
               if [ "$S" -gt 2147483648 ]; then echo "$q still larger than 2GB, skipped"; rm -f "$out"; fi
@@ -362,7 +372,7 @@ jobs:
               echo "parallel 1080 not available: encoding 1080 here"
               rm -f "work/$VID-1080.mp4"
               BR=$(( (1850000000 * 8 / ${SRC_DUR:-1}) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000; [ "$BR" -le 8000000 ] || BR=8000000
-              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf 1080)" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" || { echo "quality 1080 failed, skipped"; rm -f "work/$VID-1080.mp4"; }
+              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf 1080)" -c:v libx264 -preset "$PX" -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-1080.mp4" || { echo "quality 1080 failed, skipped"; rm -f "work/$VID-1080.mp4"; }
             fi
             gh release delete "part-$VID" --cleanup-tag -y >/dev/null 2>&1 || true
           fi

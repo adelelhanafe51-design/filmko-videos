@@ -48,6 +48,22 @@ check_url() { # url -> 0 if alive (full GET, body discarded)
   curl -sfL --retry 2 --retry-delay 5 --max-time 600 -o /dev/null "$1"
 }
 
+# one canonical provider name for every place that talks about copies.
+# anything this cannot classify is "unknown", and unknown copies are never dropped.
+provider_of() {
+  case "$1" in
+    *gitlab.com*) echo gitlab ;;
+    *pixeldrain.com*) echo pixeldrain ;;
+    *huggingface.co*) echo huggingface ;;
+    tg://*|*api.telegram.org*) echo telegram ;;
+    kd://*|*infomaniak.com*) echo kdrive ;;
+    mf://*|*mediafire.com*) echo mediafire ;;
+    *cloudinary.com*) echo cloudinary ;;
+    *pcloud.com*|*p-def.com*|*pcloud.link*) echo pcloud ;;
+    *) echo unknown ;;
+  esac
+}
+
 for id in $ids; do
   ID="$id"
   doc="$(fsget "vmirrors/$id")" || { add_alert warn "vmirrors/$id unreadable"; continue; }
@@ -57,33 +73,37 @@ for id in $ids; do
     fname="${key/_/-}.flk"   # pilottest01_720 -> pilottest01-720.flk
     mapfile -t urls < <(printf '%s' "$doc" | jq -r --arg k "$key" '.fields[$k].arrayValue.values[].stringValue')
     # classify + verify
-    declare -A alive=(); survivors=()
+    declare -A alive=(); survivors=(); declare -A seen_prov=()
     for u in "${urls[@]}"; do
-      pn="?"
-      case "$u" in
-        kd://*) pn=kdrive ;; tg://*) pn=telegram ;; mf://*) pn=mediafire ;;
-        *pixeldrain.com*) pn=pixeldrain ;; *huggingface.co*) pn=huggingface ;; *gitlab.com*) pn=gitlab ;;
-      esac
+      pn="$(provider_of "$u")"; ok=0
       if [ "$pn" = pixeldrain ]; then
-        curl -sf -r 0-0 -o /dev/null "$u" && alive[$pn]="$u" || true   # 1-byte keep-alive ping
+        curl -sf -r 0-0 -o /dev/null "$u" && ok=1 || true   # 1-byte keep-alive ping
       fi
-      if [ -z "${alive[$pn]:-}" ]; then
+      [ "$ok" = 1 ] || {
         case "$pn" in
           # refs with no plain url: metadata check only (kdrive through its api, telegram through
           # getFile). Without this branch curl saw them as dead and the sweep deleted them from
           # vmirrors - a telegram or kdrive copy only survived until the next health check.
-          kdrive|telegram) ext_probe_ref "$pn" "${prov_cred[$pn]:-}" "$u" && alive[$pn]="$u" || true ;;
-          mediafire) alive[$pn]="$u" ;;   # no cheap existence check; storage-care hashes it weekly
-          *) check_url "$u" && alive[$pn]="$u" ;;
+          kdrive|telegram) ext_probe_ref "$pn" "${prov_cred[$pn]:-}" "$u" && ok=1 || true ;;
+          mediafire) ok=1 ;;   # no cheap existence check; storage-care hashes it weekly
+          *) check_url "$u" && ok=1 ;;
         esac
+      }
+      if [ "$ok" = 1 ]; then
+        alive[$u]="$u"; survivors+=("$u"); seen_prov[$pn]=1
+        prov_copies[$pn]=$(( ${prov_copies[$pn]:-0} + 1 ))
+      elif [ "$pn" = unknown ]; then
+        # a copy we cannot classify is kept: one failed probe is not proof that it is dead
+        alive[$u]="$u"; survivors+=("$u"); seen_prov[unknown]=1
+        prov_copies[unknown]=$(( ${prov_copies[unknown]:-0} + 1 ))
+        echo "  kept an unclassified copy: $u"
       fi
-      [ -n "${alive[$pn]:-}" ] && survivors+=("$u")
     done
     # re-replicate to providers that are missing/dead for this file
     if [ "${#survivors[@]}" -ge 1 ]; then
       for pn in "${!prov_cred[@]}"; do
         [ "${prov_status[$pn]}" = "ok" ] || continue
-        if [ -z "${alive[$pn]:-}" ]; then
+        if [ -z "${seen_prov[$pn]:-}" ]; then
           echo "re-replicating $key -> $pn"
           mkdir -p /tmp/hc_dl; tmp="/tmp/hc_dl/$fname"
           src="${survivors[0]}"
@@ -103,7 +123,7 @@ for id in $ids; do
         fi
       done
       # drop dead URLs from the doc
-      keep=(); for pn in "${!alive[@]}"; do keep+=("${alive[$pn]}"); done
+      keep=(); for u2 in "${!alive[@]}"; do keep+=("${alive[$u2]}"); done
       newarr="$(printf '%s\n' "${keep[@]}" | jq -R . | jq -s 'map({stringValue:.})')"
       doc="$(printf '%s' "$doc" | jq --arg k "$key" --argjson v "$newarr" '.fields[$k].arrayValue.values = $v')"
       [ "${#survivors[@]}" -lt "$MIN_COPIES" ] && add_alert crit "$id/$key: only ${#survivors[@]} surviving copies (< $MIN_COPIES)"
@@ -138,8 +158,24 @@ for pn in "${!prov_cred[@]}"; do
     kdrive) curl -sf -o /dev/null -H "Authorization: Bearer ${prov_cred[$pn]}" "https://api.infomaniak.com/2/drive/${prov_base[$pn]}/files/1/files?per_page=1" || prov_status[$pn]="dead" ;;
   esac
   [ "${prov_status[$pn]}" = "dead" ] && add_alert crit "provider $pn: credentials rejected - account closed/banned? re-replicate to remaining providers and renew the account"
-  prov_json="$(jq --arg id "$pn" --arg kind "$kind" --arg host "$host" --arg st "${prov_status[$pn]}" --argjson ca "$nowms" \
-    '. + [{id:$id,kind:$kind,host:$host,status:$st,checkedAt:$ca,copies:0}]' <<< "$prov_json")"
+  prov_json="$(jq --arg id "$pn" --arg kind "$kind" --arg host "$host" --arg st "${prov_status[$pn]}" --argjson ca "$nowms" --argjson cp "${prov_copies[$pn]:-0}" \
+    '. + [{id:$id,kind:$kind,host:$host,status:$st,checkedAt:$ca,copies:$cp}]' <<< "$prov_json")"
+done
+
+# providers that hold copies but are not in the pipeline target list still belong in the report
+for pn in "${!prov_copies[@]}"; do
+  if [ -z "${prov_cred[$pn]:-}" ]; then
+    case "$pn" in
+      telegram) host="api.telegram.org"; kind="files" ;;
+      kdrive) host="infomaniak.com"; kind="drive" ;;
+      mediafire) host="mediafire.com"; kind="files" ;;
+      cloudinary) host="cloudinary.com"; kind="media" ;;
+      pcloud) host="pcloud.com"; kind="files" ;;
+      *) host="$pn"; kind="?" ;;
+    esac
+    prov_json="$(jq --arg id "$pn" --arg kind "$kind" --arg host "$host" --argjson ca "$nowms" --argjson cp "${prov_copies[$pn]:-0}" \
+      '. + [{id:$id,kind:$kind,host:$host,status:"unmanaged",checkedAt:$ca,copies:$cp}]' <<< "$prov_json")"
+  fi
 done
 
 summary="ok"

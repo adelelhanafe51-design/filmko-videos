@@ -39,7 +39,20 @@ def provider(u):
     if "infomaniak" in h: return "kdrive"
     if "mediafire" in h: return "mediafire"
     if "cloudinary" in h: return "cloudinary"
-    return "gitlab" if "gitlab" in h else "pixeldrain" if "pixeldrain" in h else "hf" if "huggingface" in h else "other"
+    # canonical names, the same ones the panel, the pipeline and health_check use
+    return ("gitlab" if "gitlab" in h else "pixeldrain" if "pixeldrain" in h
+            else "huggingface" if "huggingface" in h else "cloudinary" if "cloudinary" in h
+            else "pcloud" if "pcloud" in h else "mediafire" if "mediafire" in h
+            else "kdrive" if "infomaniak" in h else "telegram" if "telegram" in h
+            else "unknown")
+
+
+ALIASES = {"hf": "huggingface", "tg": "telegram", "telegram-stream": "telegram",
+           "gl": "gitlab", "pd": "pixeldrain", "infomaniak": "kdrive"}
+
+
+def canon(name):
+    return ALIASES.get(str(name or "").strip(), str(name or "").strip())
 
 def kd_headers(u):
     """kDrive copies are refs, not urls: the api download endpoint needs the bearer token, and
@@ -126,7 +139,8 @@ BIG = set(x for x in os.environ.get("CARE_BIG_PROVIDERS", "gitlab,hf,pixeldrain,
 def disabled_names(t, pid):
     try:
         doc = fsget(f"https://firestore.googleapis.com/v1/projects/{pid}/databases/(default)/documents/hub/provider_state", t)
-        return {n for n, v in doc.get("fields", {}).items() if v.get("booleanValue") is False}
+        # canonical names, so an alias in the panel (telegram-stream, hf, ...) disables the real provider
+        return {canon(n) for n, v in doc.get("fields", {}).items() if v.get("booleanValue") is False}
     except Exception:
         return set()
 def targets(disabled=frozenset()):
@@ -136,7 +150,7 @@ def targets(disabled=frozenset()):
     for line in lines:
         p = line.split("|")
         if len(p) >= 4 and p[0] and p[2] and p[3] and p[1] not in disabled and p[0] not in drop and p[1] not in drop:
-            out.setdefault(p[0], (p[1], p[2], p[3]))
+            out.setdefault(canon(p[0]), (p[1], p[2], p[3]))
     return out
 def upload(prov, vid, path):
     name, cred, base = targets()[prov]

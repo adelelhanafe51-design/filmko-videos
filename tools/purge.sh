@@ -73,6 +73,25 @@ if [ -n "$KDK" ] && [ -n "$KDB" ]; then
   done
 fi
 
+# 1b) anything left on a provider this script cannot delete must be named, never silently left behind
+leftovers="$(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue' 2>/dev/null | while read -r u; do
+  [ -n "$u" ] || continue
+  case "$u" in
+    *gitlab.com*|*pixeldrain.com*|*huggingface.co*) ;;
+    tg://*|*api.telegram.org*) echo "telegram $u" ;;
+    mf://*|*mediafire.com*) echo "mediafire $u" ;;
+    *cloudinary.com*) echo "cloudinary $u" ;;
+    *pcloud*) echo "pcloud $u" ;;
+    *) echo "unknown $u" ;;
+  esac
+done)"
+if [ -n "$leftovers" ]; then
+  printf '%s\n' "$leftovers" | awk '{print $1}' | sort | uniq -c | while read -r n p; do
+    echo "LEFT IN PLACE: $n copy(ies) on $p - no delete path in this script"
+  done
+  printf '%s\n' "$leftovers" | sed 's/^/  leftover: /'
+fi
+
 # 2) firestore docs
 for d in "vmirrors/$ID" "vkeys/$ID" "pjstatus/$ID"; do echo "fs $d: $(fsdel "$d")"; done
 if [ -n "${DOC_PATH:-}" ]; then echo "fs $DOC_PATH: $(fsdel "$DOC_PATH")"

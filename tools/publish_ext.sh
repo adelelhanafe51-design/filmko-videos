@@ -65,7 +65,7 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
     local vp=()
     for i in "${!flks[@]}"; do
       ( u="$(cat "res/$tname.u/$i")"
-        g="$(curl -sfL --max-time 900 "$u" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: $u"; exit 1; }
+        g="$(ext_fetch "$tprov" "$tcred" "$u" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: $u"; exit 1; }
         [ "$g" = "${sha[${flks[$i]}]}" ] || { echo "  HASH MISMATCH: $u"; exit 1; } ) &
       vp+=($!)
     done

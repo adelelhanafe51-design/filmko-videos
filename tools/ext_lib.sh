@@ -41,6 +41,20 @@ PYX
   case " $_DISABLED_CACHE " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
 
+# ext_fetch() - download one uploaded copy for hash verification, using the
+# provider's own auth where the public URL is not tokenless (gitlab private
+# packages need PRIVATE-TOKEN; kdrive has no direct url at all).
+ext_fetch() { # provider cred url -> bytes on stdout
+  local prov="$1" cred="$2" url="$3" r d f
+  case "$prov" in
+    gitlab) curl -sfL --max-time 900 -H "PRIVATE-TOKEN: $cred" "$url" ;;
+    kdrive) r="${url#kd://}"; d="${r%%/*}"; f="${r##*/}"
+            curl -sfL --max-time 900 -H "Authorization: Bearer $cred" \
+              "https://api.infomaniak.com/2/drive/$d/files/$f/download" ;;
+    *)      curl -sfL --max-time 900 "$url" ;;
+  esac
+}
+
 upload_one() { # provider cred base file -> prints public url
   local prov="$1" cred="$2" base="$3" f="$4" resp fid
   case "$prov" in

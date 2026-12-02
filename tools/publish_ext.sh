@@ -264,6 +264,41 @@ echo "vkeys/$ID verified: k decodes to 32 bytes"
 
 echo "Firestore updated: $TARGET_DOC vkeys/$ID vmirrors/$ID"
 
+# ---- moved registry: record the id BEFORE anything leaves GitHub ----
+# A release that leaves GitHub with no line in moved.txt is a hole: mirror_sync restores .flk files
+# from the mirror repos and the object store by tag, so it would put this id straight back, and
+# health_check only sweeps the ids it can read here. So this write gates the deletion below, the
+# same way MIN_COPIES gates the Firestore write.
+gh release view moved -R "$REPO" >/dev/null 2>&1 || gh release create moved -R "$REPO" -t moved -n "ids moved to external storage" --prerelease >/dev/null 2>&1 || true
+rm -f moved.txt moved_back.txt
+for i in 1 2 3; do
+  gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/null 2>&1 && break
+  sleep 3
+done
+# a registry that has never been written has no moved.txt asset: that is the normal first run, not a
+# read failure (the old code treated it as one and silently recorded nothing at all)
+[ -f moved.txt ] || { : > moved.txt; echo "moved.txt: registry has no asset yet - starting a new one"; }
+grep -qxF "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
+moved_ok=0
+for i in 1 2 3; do
+  gh release upload moved moved.txt -R "$REPO" --clobber >/dev/null 2>&1
+  gh release download moved -R "$REPO" -p moved.txt -O moved_back.txt --clobber >/dev/null 2>&1 || { rm -f moved_back.txt; sleep 3; continue; }
+  missing=0
+  while IFS= read -r line; do
+    [ -n "$line" ] && ! grep -qxF "$line" moved_back.txt && missing=1
+  done < moved.txt
+  if [ "$missing" = 0 ]; then moved_ok=1; break; fi
+  # union-merge: a concurrent publish for another id must not lose entries
+  cat moved_back.txt >> moved.txt; sort -u moved.txt -o moved.txt; sleep 2
+done
+rm -f moved_back.txt
+if [ "$moved_ok" != 1 ]; then
+  pjstatus publish_ext failed unknown "سجل النقل moved.txt ما اتسجلش - الفيديو لسه على GitHub"
+  echo "ABORT: moved.txt does not list $ID after 3 tries - GitHub release untouched (mirror_sync would resurrect it)"
+  exit 1
+fi
+echo "moved.txt: $ID recorded (registry now $(grep -c . moved.txt) ids)"
+
 # ---- delete from GitHub ONLY now (primary + every mirror repo) ----
 for f in "${flks[@]}" "$ID.key" "$ID.mirrors.json"; do
   gh release delete-asset "$TAG" "$f" -R "$REPO" -y >/dev/null 2>&1 &
@@ -276,30 +311,6 @@ if [ -n "${MIRROR_REPOS:-}" ]; then
     GH_TOKEN="$mt" gh release delete "$TAG" -R "$mr" -y --cleanup-tag >/dev/null 2>&1 || true
     echo "mirror $mr cleaned"
   done <<< "$MIRROR_REPOS"
-fi
-# registry so mirror-sync never resurrects this id into GitHub
-gh release view moved -R "$REPO" >/dev/null 2>&1 || gh release create moved -R "$REPO" -t moved -n "ids moved to external storage" --prerelease >/dev/null 2>&1 || true
-for i in 1 2 3; do
-  gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/null 2>&1 && break
-  sleep 3
-done
-if [ ! -f moved.txt ]; then
-  echo "WARN: moved registry unreadable - $ID NOT recorded; record it manually"
-else
-  grep -qx "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
-  # union-merge: a concurrent publish for another id must not lose entries
-  for i in 1 2 3; do
-    gh release upload moved moved.txt -R "$REPO" --clobber
-    gh release download moved -R "$REPO" -p moved.txt -O moved_back.txt --clobber >/dev/null 2>&1 || break
-    missing=0
-    while IFS= read -r line; do
-      [ -n "$line" ] && ! grep -qx "$line" moved_back.txt && missing=1
-    done < moved.txt
-    [ "$missing" = 0 ] && break
-    cat moved_back.txt >> moved.txt
-    sort -u moved.txt -o moved.txt
-    sleep 2
-  done
 fi
 pjstatus done ok
 echo "done: $ID moved off GitHub to ${verified_targets[*]}"

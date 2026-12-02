@@ -24,6 +24,8 @@ jobs:
       REPO: ${{ github.repository }}
       EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
       EXT_DROP: gitlab
+      # telegram is not in the EXT_TARGETS secret: the two bots and the chat are appended here
+      EXT_EXTRA: telegram|telegram|${{ secrets.TG_BOT_TOKEN }},${{ secrets.TG_BOT_TOKEN_2 }}|${{ secrets.TG_CHAT_ID }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
     steps:
       - uses: actions/checkout@v5

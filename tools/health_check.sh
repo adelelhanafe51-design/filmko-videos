@@ -61,13 +61,21 @@ for id in $ids; do
     for u in "${urls[@]}"; do
       pn="?"
       case "$u" in
-        *gitlab.com*) pn=gitlab ;; *pixeldrain.com*) pn=pixeldrain ;; *huggingface.co*) pn=huggingface ;;
+        kd://*) pn=kdrive ;; tg://*) pn=telegram ;; mf://*) pn=mediafire ;;
+        *pixeldrain.com*) pn=pixeldrain ;; *huggingface.co*) pn=huggingface ;; *gitlab.com*) pn=gitlab ;;
       esac
       if [ "$pn" = pixeldrain ]; then
         curl -sf -r 0-0 -o /dev/null "$u" && alive[$pn]="$u" || true   # 1-byte keep-alive ping
       fi
       if [ -z "${alive[$pn]:-}" ]; then
-        check_url "$u" && alive[$pn]="$u"
+        case "$pn" in
+          # refs with no plain url: metadata check only (kdrive through its api, telegram through
+          # getFile). Without this branch curl saw them as dead and the sweep deleted them from
+          # vmirrors - a telegram or kdrive copy only survived until the next health check.
+          kdrive|telegram) ext_probe_ref "$pn" "${prov_cred[$pn]:-}" "$u" && alive[$pn]="$u" || true ;;
+          mediafire) alive[$pn]="$u" ;;   # no cheap existence check; storage-care hashes it weekly
+          *) check_url "$u" && alive[$pn]="$u" ;;
+        esac
       fi
       [ -n "${alive[$pn]:-}" ] && survivors+=("$u")
     done
@@ -78,7 +86,9 @@ for id in $ids; do
         if [ -z "${alive[$pn]:-}" ]; then
           echo "re-replicating $key -> $pn"
           mkdir -p /tmp/hc_dl; tmp="/tmp/hc_dl/$fname"
-          if curl -sfL --max-time 900 -o "$tmp" "${survivors[0]}"; then
+          src="${survivors[0]}"
+          for s in "${survivors[@]}"; do case "$s" in http*) src="$s"; break ;; esac; done
+          if curl -sfL --max-time 900 -o "$tmp" "$src"; then
             if newurl="$(upload_one "$pn" "${prov_cred[$pn]}" "${prov_base[$pn]}" "$tmp")"; then
               doc="$(printf '%s' "$doc" | jq --arg k "$key" --arg v "$newurl" '.fields[$k].arrayValue.values += [{stringValue:$v}]')"
               alive[$pn]="$newurl"; changed=1
@@ -114,14 +124,18 @@ for pn in "${!prov_cred[@]}"; do
   case "$pn" in
     gitlab) host="gitlab.com"; kind="packages" ;;
     pixeldrain) host="pixeldrain.com"; kind="files" ;;
-    huggingface) host="huggingface.co"; kind="dataset" ;;
+    huggingface|hf) host="huggingface.co"; kind="dataset" ;;
+    telegram) host="api.telegram.org"; kind="documents" ;;
+    kdrive) host="infomaniak.com"; kind="files" ;;
     *) host="$pn"; kind="?" ;;
   esac
   # auth probe
   case "$pn" in
     gitlab) curl -sf -o /dev/null -H "PRIVATE-TOKEN: ${prov_cred[$pn]}" "https://gitlab.com/api/v4/user" || prov_status[$pn]="dead" ;;
     pixeldrain) curl -sf -o /dev/null -u ":${prov_cred[$pn]}" "https://pixeldrain.com/api/user" || prov_status[$pn]="dead" ;;
-    huggingface) curl -sf -o /dev/null -H "Authorization: Bearer ${prov_cred[$pn]}" "https://huggingface.co/api/whoami-v2" || prov_status[$pn]="dead" ;;
+    huggingface|hf) curl -sf -o /dev/null -H "Authorization: Bearer ${prov_cred[$pn]}" "https://huggingface.co/api/whoami-v2" || prov_status[$pn]="dead" ;;
+    telegram) curl -sf -o /dev/null "https://api.telegram.org/bot${prov_cred[$pn]%%,*}/getMe" || prov_status[$pn]="dead" ;;
+    kdrive) curl -sf -o /dev/null -H "Authorization: Bearer ${prov_cred[$pn]}" "https://api.infomaniak.com/2/drive/${prov_base[$pn]}/files/1/files?per_page=1" || prov_status[$pn]="dead" ;;
   esac
   [ "${prov_status[$pn]}" = "dead" ] && add_alert crit "provider $pn: credentials rejected - account closed/banned? re-replicate to remaining providers and renew the account"
   prov_json="$(jq --arg id "$pn" --arg kind "$kind" --arg host "$host" --arg st "${prov_status[$pn]}" --argjson ca "$nowms" \
@@ -137,7 +151,7 @@ storage_doc="$(jq -n --argjson p "$prov_json" --arg sum "$summary" --argjson ca 
       id:{stringValue:.id}, kind:{stringValue:.kind}, host:{stringValue:.host},
       status:{stringValue:.status}, checkedAt:{integerValue:(.checkedAt|tostring)},
       copies:{integerValue:(.copies|tostring)}}}}))}},
-    minCopies:{integerValue:"2"}, summary:{stringValue:$sum}, updatedAt:{integerValue:($ca|tostring)}}}')"
+    minCopies:{integerValue:"'"$MIN_COPIES"'"}, summary:{stringValue:$sum}, updatedAt:{integerValue:($ca|tostring)}}}')"
 fspatch "config/storage" "$storage_doc" && echo "config/storage written"
 
 # alerts doc

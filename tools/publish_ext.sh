@@ -51,7 +51,7 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
   local tprov="$1" tname="$2" tcred="$3" tbase="$4" ok=1 i f got
   echo "== target $tname ($tprov) =="
   mkdir -p "res/$tname.u"
-  if [ "$tprov" = hf ]; then
+  if [ "$tprov" = hf ] || [ "$tprov" = telegram ]; then
     for i in "${!flks[@]}"; do
       upload_one "$tprov" "$tcred" "$tbase" "${flks[$i]}" > "res/$tname.u/$i" || { echo "  upload failed: ${flks[$i]}"; ok=0; break; }
     done
@@ -68,8 +68,12 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
     local vp=()
     for i in "${!flks[@]}"; do
       ( u="$(cat "res/$tname.u/$i")"
-        g="$(curl -sfL --max-time 900 "$u" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: $u"; exit 1; }
-        [ "$g" = "${sha[${flks[$i]}]}" ] || { echo "  HASH MISMATCH: $u"; exit 1; } ) &
+        if [ "${u#tg://}" != "$u" ]; then
+          verify_one telegram "$tcred" "$tbase" "$u" "${sha[${flks[$i]}]}" || { echo "  READ-BACK FAILED: $u"; exit 1; }
+        else
+          g="$(curl -sfL --max-time 900 "$u" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: $u"; exit 1; }
+          [ "$g" = "${sha[${flks[$i]}]}" ] || { echo "  HASH MISMATCH: $u"; exit 1; }
+        fi ) &
       vp+=($!)
     done
     for pid in "${vp[@]}"; do wait "$pid" || ok=0; done

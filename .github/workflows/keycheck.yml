@@ -1,5 +1,5 @@
 name: keycheck
-run-name: keycheck (read-only: does secrets/enc pair with flk-pub.pem)
+run-name: keycheck - read-only, does secrets/enc pair with flk-pub.pem
 on:
   workflow_dispatch:
     inputs:

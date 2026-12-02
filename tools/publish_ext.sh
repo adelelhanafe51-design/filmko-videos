@@ -45,13 +45,15 @@ for f in "${flks[@]}"; do sha["$f"]="$(sha256sum "$f" | cut -d' ' -f1)"; done
 # ---- upload + verify per target ----
 verified_targets=()
 declare -A target_urls   # target -> space separated urls
-# targets run in parallel (different hosts); inside a target files upload in parallel, except hf (one commit at a time)
+# targets run in parallel (different hosts); inside a target files upload in parallel, except hf (one commit
+# at a time), telegram (20 documents a minute per bot) and kdrive (the drive takes one upload at a time -
+# three concurrent 25 MB uploads made every later kdrive copy fail while the upload itself worked)
 mkdir -p res
 run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.urls
   local tprov="$1" tname="$2" tcred="$3" tbase="$4" ok=1 i f got
   echo "== target $tname ($tprov) =="
   mkdir -p "res/$tname.u"
-  if [ "$tprov" = hf ] || [ "$tprov" = telegram ]; then
+  if [ "$tprov" = hf ] || [ "$tprov" = telegram ] || [ "$tprov" = kdrive ]; then
     for i in "${!flks[@]}"; do
       upload_one "$tprov" "$tcred" "$tbase" "${flks[$i]}" > "res/$tname.u/$i" || { echo "  upload failed: ${flks[$i]}"; ok=0; break; }
     done

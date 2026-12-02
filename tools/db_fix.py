@@ -177,3 +177,25 @@ if MODE == 'prune':
             if call('DELETE', (B % proj) + f'/vmirrors/{urllib.parse.quote(oid)}')[0] == 200:
                 removed += 1
         print(f'prune {proj}: deleted {removed} of {len(dead)} dead mirror entries (vkeys left untouched)')
+
+# ---------- 6) prune keys: delete vkeys only for ids with no mirror entry and no title reference ----------
+if MODE == 'prunekeys':
+    for proj in (MAIN, ALT):
+        titles = all_docs(proj, 'titles')
+        ids = set()
+        for f in titles.values():
+            for v in f.values():
+                m2 = RX.match(v.get('stringValue', '') or '')
+                if m2:
+                    ids.add(m2.group(1))
+        vm = set(all_docs(proj, 'vmirrors'))
+        vk = all_docs(proj, 'vkeys')
+        dead = sorted([k for k in vk if k not in vm and k not in ids])
+        kept = sorted([k for k in vk if k not in dead])
+        print(f'prunekeys {proj}: vkeys {len(vk)} | dead (no mirror, no title) {len(dead)} | kept {len(kept)}')
+        print(f'prunekeys {proj}: kept ids {kept}')
+        removed = 0
+        for k in dead:
+            if call('DELETE', (B % proj) + f'/vkeys/{urllib.parse.quote(k)}')[0] == 200:
+                removed += 1
+        print(f'prunekeys {proj}: deleted {removed} of {len(dead)} key records')

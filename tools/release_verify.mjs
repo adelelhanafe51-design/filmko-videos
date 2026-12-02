@@ -40,12 +40,15 @@ const urls = new Set();
 if (cfgv('apkUrl')) urls.add(String(cfgv('apkUrl')));
 if (cfgv('apkUrl2')) urls.add(String(cfgv('apkUrl2')));
 for (const v of (cfg.apkUrls?.arrayValue?.values || [])) if (v.stringValue) urls.add(v.stringValue);
+// the primary release asset (filmko-videos) is not in config, so it is passed in explicitly
+for (const u of (process.env.EXTRA_URLS || '').split(',').map((x) => x.trim()).filter(Boolean)) urls.add(u);
 if (process.env.GL_TOKEN) urls.add(`https://gitlab.com/api/v4/projects/${process.env.GL_PROJECT_ID || '89597563'}/packages/generic/filmko-app/${want.name}/filmko.apk`);
 
 for (const u of urls) {
   try {
     const h = { 'User-Agent': 'filmko-release-verify' };
     if (u.includes('gitlab.com/api/')) h['PRIVATE-TOKEN'] = process.env.GL_TOKEN;
+    if (u.includes('github.com/') && process.env.GH_TOKEN) h['Authorization'] = 'Bearer ' + process.env.GH_TOKEN;
     const r = await fetch(u, { headers: h, redirect: 'follow', signal: AbortSignal.timeout(180000) });
     if (!r.ok) { add(u, false, 'HTTP ' + r.status); continue; }
     const buf = new Uint8Array(await r.arrayBuffer());

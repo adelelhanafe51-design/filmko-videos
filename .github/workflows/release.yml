@@ -64,6 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           # نفس المستودع + كل ميرور من MIRROR_REPOS (سطر: owner/repo=token)
+          # the primary repo first (its own asset is one of the surfaces), then every mirror
           while IFS='=' read -r repo tok; do
             [ -n "$repo" ] && [ -n "$tok" ] || continue
             old=$(curl -s -H "Authorization: Bearer $tok" "https://api.github.com/repos/$repo/releases/tags/app-latest" \
@@ -77,6 +78,18 @@ jobs:
             echo "$repo upload $code"
             [ "$code" = "201" ] || exit 1
           done <<< "$MIRROR_REPOS"
+          # primary repo
+          repo="${{ github.repository }}"; tok="$GH_TOKEN"
+          old=$(curl -s -H "Authorization: Bearer $tok" "https://api.github.com/repos/$repo/releases/tags/app-latest" \
+            | python3 -c "import json,sys;d=json.load(sys.stdin);print(' '.join(str(a['id']) for a in d.get('assets',[]) if a['name']=='filmko.apk'))" || true)
+          for a in $old; do curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $tok" "https://api.github.com/repos/$repo/releases/assets/$a" || true; done
+          rid=$(curl -s -H "Authorization: Bearer $tok" "https://api.github.com/repos/$repo/releases/tags/app-latest" | python3 -c "import json,sys;print(json.load(sys.stdin).get('id',''))")
+          [ -n "$rid" ] || { echo "no app-latest release on $repo"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" \
+            -H "Content-Type: application/vnd.android.package-archive" --data-binary @filmko.apk \
+            "https://uploads.github.com/repos/$repo/releases/$rid/assets?name=filmko.apk")
+          echo "$repo upload $code"
+          [ "$code" = "201" ] || exit 1
       - name: hugging face + gitlab
         if: ${{ inputs.verify_only == false }}
         run: |
@@ -142,4 +155,5 @@ jobs:
         run: |
           set -euo pipefail
           GL=$(echo "$EXT_TARGETS" | awk -F'|' '$1=="gitlab"{print $3; exit}')
+          EXTRA_URLS="https://github.com/${{ github.repository }}/releases/download/app-latest/filmko.apk" \
           GL_TOKEN="$GL" node tools/release_verify.mjs --code "$CODE" --name "$VER" ${SHA:+--sha "$SHA"} ${SIZE:+--size "$SIZE"}

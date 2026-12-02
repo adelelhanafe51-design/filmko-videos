@@ -599,6 +599,14 @@ if MODE == 'vm':
                     u = item.get('stringValue') or ''
                     if u: c[prov(u)] += 1
         print(proj, 'vmirrors docs', len(docs_), 'copies by provider', dict(c))
+        for did, f in sorted(docs_.items()):
+            per = Counter()
+            for k, v in f.items():
+                for item in (v.get('arrayValue') or {}).get('values', []):
+                    u = item.get('stringValue') or ''
+                    if u: per[prov(u)] += 1
+            if per.get('mediafire') or per.get('cloudinary') or per.get('pcloud') or per.get('unknown'):
+                print('   ', did, dict(per))
 
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':

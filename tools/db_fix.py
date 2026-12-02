@@ -512,6 +512,20 @@ if MODE == 'tset':
             after = get_doc(proj, 'titles', TID) or {}
             print(proj, 'WROTE tmdbId', TMB, ok, 'now', json.dumps(after.get('tmdbId')))
 
+# ---------- 21) tdoc: read-only dump of one title doc ----------
+if MODE == 'tdoc':
+    TID = os.environ.get('TID') or ''
+    for proj in (MAIN, ALT):
+        doc = get_doc(proj, 'titles', TID)
+        if doc is None:
+            print(proj, TID, 'NOT FOUND')
+            continue
+        print(proj, TID, 'fields:')
+        for k in sorted(doc):
+            v = doc[k]
+            val = list(v.values())[0]
+            print('   ', k, '=', json.dumps(val, ensure_ascii=False)[:160])
+
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}

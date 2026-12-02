@@ -226,11 +226,19 @@ else
   fi
   chmod 600 /tmp/enc_priv.b64 /tmp/enc_priv.bin /tmp/enc_priv.pem 2>/dev/null || true
   # the private key must belong to the committed flk-pub.pem, or the wrapped AES key can never open
-  if ! cmp -s <(openssl pkey -pubin -in flk-pub.pem -outform DER 2>/dev/null) \
-              <(openssl pkey -in /tmp/enc_priv.pem -pubout -outform DER 2>/dev/null); then
-    echo "ABORT: secrets/enc private key does not match the committed flk-pub.pem - the AES key cannot be unwrapped; GitHub release untouched"
+  # (absolute path: this script cd's into work/, so a bare flk-pub.pem would not resolve)
+  PUBKEY="$SCRIPT_DIR/../flk-pub.pem"
+  if ! openssl pkey -pubin -in "$PUBKEY" -outform DER -out /tmp/pub_from_repo.der 2>/dev/null; then
+    echo "ABORT: cannot read the committed public key at $PUBKEY - GitHub release untouched"; exit 1
+  fi
+  if ! openssl pkey -in /tmp/enc_priv.pem -pubout -outform DER -out /tmp/pub_from_secret.der 2>/dev/null; then
+    echo "ABORT: cannot derive a public key from secrets/enc - GitHub release untouched"; exit 1
+  fi
+  if ! cmp -s /tmp/pub_from_repo.der /tmp/pub_from_secret.der; then
+    echo "ABORT: secrets/enc private key does not match $PUBKEY (repo sha256 $(sha256sum /tmp/pub_from_repo.der | cut -c1-32), secret sha256 $(sha256sum /tmp/pub_from_secret.der | cut -c1-32)) - the AES key cannot be unwrapped; GitHub release untouched"
     exit 1
   fi
+  echo "key pair check: $PUBKEY matches secrets/enc"
   if ! base64 -d "$ID.key" 2>/dev/null | openssl pkeyutl -decrypt -inkey /tmp/enc_priv.pem \
       -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out /tmp/raw_key.bin 2>/dev/null; then
     shred -u /tmp/enc_priv.b64 /tmp/enc_priv.bin /tmp/enc_priv.pem 2>/dev/null || rm -f /tmp/enc_priv.b64 /tmp/enc_priv.bin /tmp/enc_priv.pem

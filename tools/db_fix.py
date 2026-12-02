@@ -607,6 +607,17 @@ if MODE == 'vm':
                     if u: per[prov(u)] += 1
             if per.get('mediafire') or per.get('cloudinary') or per.get('pcloud') or per.get('unknown'):
                 print('   ', did, dict(per))
+    # with a tid, dump that one doc's copies and the shape of each url, so a delete path can be
+    # matched to what is actually stored (mf://<quickkey> vs a mediafire page link).
+    TID = os.environ.get('TID') or ''
+    if TID:
+        for proj in (MAIN, ALT):
+            f = get_doc(proj, 'vmirrors', TID)
+            print(proj, 'vmirrors', TID, 'present' if f else 'absent')
+            for k, v in (f or {}).items():
+                for item in (v.get('arrayValue') or {}).get('values', []):
+                    u = item.get('stringValue') or ''
+                    if u: print('    ', k, prov(u), u)
 
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':

@@ -138,7 +138,14 @@ leftovers="$(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringVa
 done)"
 if [ -n "$leftovers" ]; then
   printf '%s\n' "$leftovers" | awk '{print $1}' | sort | uniq -c | while read -r n p; do
-    echo "LEFT IN PLACE: $n copy(ies) on $p - no delete path in this script"
+    case "$p" in
+      mediafire|cloudinary|pcloud)
+        echo "LEFT IN PLACE: $n copy(ies) on $p - delete path exists but no $p credential in EXT_TARGETS" ;;
+      telegram)
+        echo "LEFT IN PLACE: $n copy(ies) on $p - no delete path (bot api deletes by message id, the manifest has none)" ;;
+      *)
+        echo "LEFT IN PLACE: $n copy(ies) on $p - provider not recognised, nothing to delete with" ;;
+    esac
   done
   printf '%s\n' "$leftovers" | sed 's/^/  leftover: /'
 fi

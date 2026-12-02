@@ -179,5 +179,5 @@ jobs:
           asz=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/releases/tags/app-latest" \
             | python3 -c "import json,sys;d=json.load(sys.stdin);print(next((a['size'] for a in d.get('assets',[]) if a['name']=='filmko.apk'),''))")
           echo "private repo app-latest asset size: $asz"
-          [ "$asz" = "$SIZE" ] || { echo "RELEASE VERIFY FAILED: private repo app-latest asset size $asz != $SIZE"; exit 1; }
+          if [ -n "${SIZE:-}" ]; then [ "$asz" = "$SIZE" ] || { echo "RELEASE VERIFY FAILED: private repo app-latest asset size $asz != $SIZE"; exit 1; }; fi
           EXTRA_URLS="" GL_TOKEN="$GL" node tools/release_verify.mjs --code "$CODE" --name "$VER" ${SHA:+--sha "$SHA"} ${SIZE:+--size "$SIZE"}

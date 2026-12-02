@@ -577,6 +577,29 @@ if MODE == 'tdel':
         st, _ = call('DELETE', (B % proj) + '/titles/' + urllib.parse.quote(TID))
         print(proj, 'DELETE', st, 'still there' if get_doc(proj, 'titles', TID) else 'gone')
 
+# ---------- 25) vm: which providers actually hold copies right now ----------
+if MODE == 'vm':
+    from collections import Counter
+    def prov(u):
+        if u.startswith("kd://") or "infomaniak" in u: return "kdrive"
+        if u.startswith("tg://") or "telegram" in u: return "telegram"
+        if u.startswith("mf://") or "mediafire" in u: return "mediafire"
+        if "cloudinary" in u: return "cloudinary"
+        if "pcloud" in u: return "pcloud"
+        if "gitlab" in u: return "gitlab"
+        if "pixeldrain" in u: return "pixeldrain"
+        if "huggingface" in u: return "huggingface"
+        return "unknown"
+    for proj in (MAIN, ALT):
+        docs_ = all_docs(proj, 'vmirrors')
+        c = Counter()
+        for did, f in docs_.items():
+            for k, v in f.items():
+                for item in (v.get('arrayValue') or {}).get('values', []):
+                    u = item.get('stringValue') or ''
+                    if u: c[prov(u)] += 1
+        print(proj, 'vmirrors docs', len(docs_), 'copies by provider', dict(c))
+
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}

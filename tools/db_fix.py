@@ -261,3 +261,12 @@ if MODE == 'watch':
         for did, f in list(docs.items())[-6:]:
             flat = {k: (v.get('stringValue') or v.get('integerValue') or v.get('booleanValue') or '...') for k, v in f.items() if k in ('state', 'stage', 'name', 'title', 'note', 'reasonAr', 'type', 'jobId', 'item', 'card', 'queuedAt', 'at')}
             print('   ', did, json.dumps(flat, ensure_ascii=False)[:300])
+
+# ---------- 10) job detail: why did a prepjob stop ----------
+if MODE == 'jobdetail':
+    docs = all_docs(MAIN, 'prepjobs')
+    for did, f in docs.items():
+        flat = {k: (v.get('stringValue') or v.get('integerValue') or v.get('booleanValue') or '...') for k, v in f.items()}
+        links = f.get('links', {}).get('arrayValue', {}).get('values', [])
+        print('job', did, json.dumps({k: v for k, v in flat.items() if k != 'links'}, ensure_ascii=False)[:600])
+        print('    links:', len(links), [(l.get('mapValue', {}).get('fields', {}).get('u', {}) or {}).get('stringValue', '')[:60] for l in links[:3]])

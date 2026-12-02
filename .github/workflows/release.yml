@@ -102,13 +102,16 @@ jobs:
           [ "$code" = "201" ] || exit 1
       - name: hugging face + gitlab
         if: ${{ inputs.verify_only == false }}
+        env:
+          GL_PAT: ${{ secrets.GL_PAT }}
         run: |
           set -euo pipefail
+          fail=0
           while IFS='|' read -r prov nm cred base; do
             [ -n "$prov" ] || continue
             case "$prov" in
               hf)
-                python3 - "$cred" "$base" <<'PY'
+                python3 - "$cred" "$base" <<'PY' || fail=1
           import sys, os
           from huggingface_hub import HfApi
           cred, base = sys.argv[1], sys.argv[2]
@@ -119,13 +122,15 @@ jobs:
                 ;;
               gitlab)
                 pid=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1].replace('https://gitlab.com/','').strip('/'),safe=''))" "$base")
-                code=$(curl -s -o /dev/null -w '%{http_code}' --header "PRIVATE-TOKEN: $cred" --upload-file filmko.apk \
+                tok="${GL_PAT:-$cred}"
+                code=$(curl -s -o /dev/null -w '%{http_code}' --header "PRIVATE-TOKEN: $tok" --upload-file filmko.apk \
                   "https://gitlab.com/api/v4/projects/$pid/packages/generic/filmko-app/$VER/filmko.apk")
                 echo "gitlab upload $code"
-                [ "$code" = "201" ] || [ "$code" = "200" ] || exit 1
+                [ "$code" = "201" ] || [ "$code" = "200" ] || { echo "gitlab failed: project $pid, token user $(curl -s -H "PRIVATE-TOKEN: $tok" https://gitlab.com/api/v4/user | python3 -c 'import json,sys;print(json.load(sys.stdin).get("username"))')"; fail=1; }
                 ;;
             esac
           done <<< "$EXT_TARGETS"
+          [ "$fail" = "0" ] || { echo "external targets failed"; exit 1; }
       - name: update gate (config/app)
         if: ${{ inputs.verify_only == false }}
         env:

@@ -183,6 +183,31 @@ for q in $(printf '%s\n' "${!play[@]}" | sort -n); do
   jqprog="$jqprog + {\"play$fk\":{stringValue:\$u$fk}, \"dl$fk\":{stringValue:\$u$fk}}"
   mask="$mask&updateMask.fieldPaths=play$fk&updateMask.fieldPaths=dl$fk"
 done
+PARENT_TITLE="$(printf '%s' "$TARGET_DOC" | cut -d/ -f2)"
+
+# guard 1: the parent title must exist. Firestore happily creates a subcollection under a
+# missing document, which is how 13 episodes ended up registered under a title that was not
+# there and could never be listed or played.
+if ! curl -sf -H "Authorization: Bearer $TOKEN" "$FS/titles/$PARENT_TITLE" >/dev/null; then
+  pjstatus publish_ext failed missing_title "العنوان الأب مش موجود في قاعدة البيانات — مفيش تسجيل لينك يتيم"
+  echo "ABORT: parent title titles/$PARENT_TITLE is missing - not registering an orphan copy"
+  exit 1
+fi
+echo "parent title titles/$PARENT_TITLE present"
+
+# guard 2: the mirror record is written BEFORE the play link and must hold a real url.
+# A done episode whose vmirrors record does not exist is a false success: it carries a
+# flk:// link that can never resolve.
+mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: (.value | map({stringValue: .}))}}}) | from_entries)}' mirrors_merged.json)"
+fspatch "vmirrors/$ID" "$mfields"
+mcount="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID" | jq '[.fields // {} | .[] | .arrayValue.values // [] | .[] | .stringValue | select(startswith("http"))] | length' 2>/dev/null || echo 0)"
+[ "${mcount:-0}" -ge 1 ] || {
+  pjstatus publish_ext failed no_mirror "مفيش نسخة متسجلة في vmirrors — مش هيتعلّم خلص"
+  echo "ABORT: vmirrors/$ID holds no url - refusing to write a play link"
+  exit 1
+}
+echo "vmirrors/$ID verified: $mcount url(s) before the play link"
+
 fields="$(jq -n "${jqargs[@]}" "$jqprog")"
 fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"
 
@@ -233,10 +258,6 @@ fi
 got_len="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vkeys/$ID" | jq -r '.fields.k.stringValue // empty' | base64 -d 2>/dev/null | wc -c)"
 [ "$got_len" = "32" ] || { echo "ABORT: post-write check failed - vkeys/$ID.k does not decode to 32 bytes"; exit 1; }
 echo "vkeys/$ID verified: k decodes to 32 bytes"
-
-# vmirrors doc: one field per quality file with the verified external URLs
-mfields="$(jq -c '{fields: (to_entries | map({key, value: {arrayValue: {values: (.value | map({stringValue: .}))}}}) | from_entries)}' mirrors_merged.json)"
-fspatch "vmirrors/$ID" "$mfields"
 
 echo "Firestore updated: $TARGET_DOC vkeys/$ID vmirrors/$ID"
 

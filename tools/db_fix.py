@@ -449,6 +449,23 @@ if MODE == 'cfgdocs':
         hub = all_docs(proj, 'hub')
         print(f'cfgdocs {proj}: hub docs {sorted(hub)}')
 
+# ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
+if MODE == 'prov':
+    want = {'telegram': True}
+    bad = []
+    for proj in (MAIN, ALT):
+        before = get_doc(proj, 'hub', 'provider_state') or {}
+        fb = {k: list(v.values())[0] for k, v in before.items()}
+        print(proj, 'BEFORE', json.dumps(fb, ensure_ascii=False))
+        ok = put(proj, 'hub', 'provider_state', {k: {'booleanValue': v} for k, v in want.items()})
+        after = get_doc(proj, 'hub', 'provider_state') or {}
+        fa = {k: list(v.values())[0] for k, v in after.items()}
+        print(proj, 'WRITE', ok, 'AFTER', json.dumps(fa, ensure_ascii=False))
+        for k, v in want.items():
+            if fa.get(k) is not v:
+                bad.append(f'{proj}.{k}={fa.get(k)}')
+    print('PROV FAILED ' + ','.join(bad) if bad else 'PROV OK')
+
 # ---------- 17) reap: a stage left "running" forever is a dead run, not a live one ----------
 if MODE == 'reap':
     import datetime

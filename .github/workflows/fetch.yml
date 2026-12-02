@@ -116,7 +116,9 @@ jobs:
             for ((i=0;i<n;i++)); do
               s=$((i*chunk)); e=$(( (i+1)*chunk - 1 )); [ "$e" -ge "$sz" ] && e=$((sz-1))
               [ "$s" -le "$e" ] || continue
-              curl -sSL --retry 3 --max-time 3000 -r "$s-$e" -A "filmko-fetch/1.0" -o "$o.part$i" "$u" & pids+=($!)
+              # a throttled range must die and retry instead of sitting on the 3000 s timeout: archive.org throttles
+              # this item hard after repeated pulls, which turned a 45 s download into 8 minutes.
+              curl -sSL --retry 4 --retry-delay 2 --speed-limit 800000 --speed-time 45 --max-time 900 -r "$s-$e" -A "filmko-fetch/1.0" -o "$o.part$i" "$u" & pids+=($!)
             done
             for i in "${pids[@]}"; do wait "$i" || got=1; done
             if [ "$got" = 0 ] && cat "$o".part* > "$o" 2>/dev/null && [ "$(stat -c %s "$o")" = "$sz" ]; then rm -f "$o".part*; return 0; fi

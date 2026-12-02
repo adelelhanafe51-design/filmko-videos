@@ -189,7 +189,8 @@ verify_one() {
       tmpd="$(mktemp -d)" || return 1
       local kd_d kd_f
       kd_d="$(printf '%s' "$ref" | cut -d/ -f3)"; kd_f="$(printf '%s' "$ref" | cut -d/ -f4)"
-      if ! curl -sS -f --max-time 1800 -H "Authorization: Bearer $cred" \
+      # -L: the api download endpoint answers 302 to the real file, so without it curl saves nothing
+      if ! curl -sS -fL --max-time 1800 -H "Authorization: Bearer $cred" \
           -o "$tmpd/f" "https://api.infomaniak.com/2/drive/$kd_d/files/$kd_f/download"; then
         rm -rf "$tmpd"; echo "  kdrive: read-back failed for $ref" >&2; return 1
       fi

@@ -46,6 +46,17 @@ PYX
 # Telegram when it does. Reads (getFile + download) are not rate limited the same way.
 _TG_WIN_T0=0
 _TG_WIN_N=0
+# A telegram target's credential is one bot token, a comma separated list, or a JSON array. N tokens
+# mean N separate 20-documents-a-minute buckets and N upload streams, and the manifest records which
+# bot owns each part so reads go back to the bot that can serve them.
+tg_tokens() { # cred -> one token per line
+  case "$1" in
+    \[*) printf '%s' "$1" | jq -r '.[]' ;;
+    *,*) printf '%s\n' "$1" | tr ',' '\n' ;;
+    *)   printf '%s\n' "$1" ;;
+  esac
+}
+
 tg_doc() { # bot_token chat_id file name -> file_id on stdout
   local tok="$1" chat="$2" f="$3" name="$4" now resp ok ra try
   for try in 1 2 3 4 5; do
@@ -82,21 +93,27 @@ tg_get() { # bot_token file_id dest -> downloads through the bot API (a bot can 
 # URL at all, so its bytes are read back through the bot API and hashed here - manifest first, then
 # every part in order, exactly the way the app assembles it.
 verify_one() {
-  local prov="$1" cred="$2" base="$3" ref="$4" want="$5" tail tmpd man cnt i fid psize psha h n
+  local prov="$1" cred="$2" base="$3" ref="$4" want="$5" tail tmpd man cnt i fid psize psha pbot h n _t
   case "$prov" in
     telegram)
       tail="${ref##*/}"
       tmpd="$(mktemp -d)" || return 1
+      local -a toks=()
+      while IFS= read -r _t; do [ -n "$_t" ] && toks+=("$_t"); done < <(tg_tokens "$cred")
+      [ "${#toks[@]}" -ge 1 ] || { rm -rf "$tmpd"; echo "  telegram: no bot token" >&2; return 1; }
       if [ "${tail#m:}" != "$tail" ]; then
         man="$tmpd/manifest.json"
-        tg_get "$cred" "${tail#m:}" "$man" || { rm -rf "$tmpd"; echo "  telegram: manifest unreadable" >&2; return 1; }
+        # the manifest is always bot 0's: the worker resolves the ref itself with bot index 0
+        tg_get "${toks[0]}" "${tail#m:}" "$man" || { rm -rf "$tmpd"; echo "  telegram: manifest unreadable" >&2; return 1; }
         cnt="$(jq -r '.parts | length' "$man" 2>/dev/null)"
         [ "${cnt:-0}" -ge 1 ] 2>/dev/null || { rm -rf "$tmpd"; echo "  telegram: manifest has no parts" >&2; return 1; }
         for i in $(seq 0 $((cnt - 1))); do
           fid="$(jq -r ".parts[$i].file_id" "$man")"
           psize="$(jq -r ".parts[$i].size" "$man")"
           psha="$(jq -r ".parts[$i].sha256 // empty" "$man")"
-          tg_get "$cred" "$fid" "$tmpd/p$i" || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) unreadable" >&2; return 1; }
+          pbot="$(jq -r ".parts[$i].bot // 0" "$man")"
+          [ "$pbot" -lt "${#toks[@]}" ] 2>/dev/null || pbot=0
+          tg_get "${toks[$pbot]}" "$fid" "$tmpd/p$i" || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) unreadable on bot $pbot" >&2; return 1; }
           n="$(stat -c%s "$tmpd/p$i")"
           [ "$n" = "$psize" ] || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) is $n bytes, manifest says $psize" >&2; return 1; }
           if [ -n "$psha" ]; then
@@ -164,11 +181,16 @@ PY
       # piece. Every part is uploaded as its own document and hashed, a manifest is uploaded last, and
       # the ref points at the manifest; the worker and the app assemble the parts in order.
       # A file that fits in one document gets a plain tg://<chat>/<fid> ref instead.
-      local sz tmpd part n=0 parts_json whole psha psz
+      local sz tmpd part n=0 parts_json whole psha psz bi nb
+      local -a toks=()
+      while IFS= read -r _t; do [ -n "$_t" ] && toks+=("$_t"); done < <(tg_tokens "$cred")
+      nb="${#toks[@]}"
+      [ "$nb" -ge 1 ] || { echo "telegram: no bot token" >&2; return 1; }
       sz="$(stat -c%s "$f")" || return 1
       [ "$sz" -gt 0 ] || { echo "telegram: empty file" >&2; return 1; }
       if [ "$sz" -le 18874368 ]; then
-        fid="$(tg_doc "$cred" "$base" "$f" "$(basename "$f")")" || { echo "telegram: upload failed" >&2; return 1; }
+        # a single document is read back by the worker with bot 0, so bot 0 uploads it
+        fid="$(tg_doc "${toks[0]}" "$base" "$f" "$(basename "$f")")" || { echo "telegram: upload failed" >&2; return 1; }
         printf '%s\n' "tg://$base/$fid"
         return 0
       fi
@@ -177,17 +199,18 @@ PY
       parts_json=""
       for part in "$tmpd"/p.*; do
         n=$((n + 1))
-        fid="$(tg_doc "$cred" "$base" "$part" "$(basename "$f").p$(printf '%03d' $((n - 1)))")" \
-          || { rm -rf "$tmpd"; echo "telegram: part $n upload failed" >&2; return 1; }
+        bi=$(( (n - 1) % nb ))
+        fid="$(tg_doc "${toks[$bi]}" "$base" "$part" "$(basename "$f").p$(printf '%03d' $((n - 1)))")" \
+          || { rm -rf "$tmpd"; echo "telegram: part $n upload failed on bot $bi" >&2; return 1; }
         psha="$(sha256sum "$part" | awk '{print $1}')"
         psz="$(stat -c%s "$part")"
-        parts_json="${parts_json:+$parts_json,}{\"i\":$n,\"file_id\":\"$fid\",\"size\":$psz,\"sha256\":\"$psha\"}"
+        parts_json="${parts_json:+$parts_json,}{\"i\":$n,\"bot\":$bi,\"file_id\":\"$fid\",\"size\":$psz,\"sha256\":\"$psha\"}"
       done
       whole="$(sha256sum "$f" | awk '{print $1}')"
       mf="$tmpd/$(basename "$f").tgmanifest.json"
-      printf '{"v":1,"name":"%s","size":%s,"part":18874368,"sha256":"%s","parts":[%s],"at":%s}' \
-        "$(basename "$f")" "$sz" "$whole" "$parts_json" "$(date +%s)000" > "$mf"
-      fid="$(tg_doc "$cred" "$base" "$mf" "$(basename "$f").tgmanifest.json")" \
+      printf '{"v":2,"name":"%s","size":%s,"part":18874368,"sha256":"%s","bots":%s,"parts":[%s],"at":%s}' \
+        "$(basename "$f")" "$sz" "$whole" "$nb" "$parts_json" "$(date +%s)000" > "$mf"
+      fid="$(tg_doc "${toks[0]}" "$base" "$mf" "$(basename "$f").tgmanifest.json")" \
         || { rm -rf "$tmpd"; echo "telegram: manifest upload failed" >&2; return 1; }
       rm -rf "$tmpd"
       printf '%s\n' "tg://$base/m:$fid" ;;

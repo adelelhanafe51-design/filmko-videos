@@ -47,8 +47,9 @@ def provider(u):
             else "unknown")
 
 
-ALIASES = {"hf": "huggingface", "tg": "telegram", "telegram-stream": "telegram",
-           "gl": "gitlab", "pd": "pixeldrain", "infomaniak": "kdrive"}
+# telegram-stream is its own switch: a different mechanism from bot uploads, so it keeps its name
+ALIASES = {"hf": "huggingface", "tg": "telegram", "gl": "gitlab", "pd": "pixeldrain",
+           "infomaniak": "kdrive"}
 
 
 def canon(name):

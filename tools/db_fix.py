@@ -389,3 +389,17 @@ if MODE == 'purgeorphan':
                 after_vm = len(all_docs(proj, 'vmirrors'))
                 after_vk = len(all_docs(proj, 'vkeys'))
                 print(f'purge {proj} after: deleted episodes {d_ep} pjstatus {d_st} vmirrors {d_vm} vkeys {d_vk} || now episodes {after_ep} pjstatus {after_st} vmirrors {after_vm} vkeys {after_vk}')
+
+# ---------- 14) support: is the ادعمنا config there and does it hold anything ----------
+if MODE == 'support':
+    for proj in (MAIN, ALT):
+        d = get_doc(proj, 'config', 'support')
+        if d is None:
+            print(f'support {proj}: config/support MISSING')
+        else:
+            print(f'support {proj}: fields {sorted(d)} | _c length {len((d.get("_c") or {}).get("stringValue", ""))}')
+        a = get_doc(proj, 'config', 'app')
+        if a:
+            print(f'support {proj}: config/app keys {sorted(a)}')
+        else:
+            print(f'support {proj}: config/app MISSING')

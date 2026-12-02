@@ -1,0 +1,57 @@
+name: intake
+# مدخل سلسلة ريلزكم: اسم الفيلم (وبعده اللينك اللي التطبيق لقطه). بينشئ الصفوف اللي السلسلة بتكمل عليها لوحدها.
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "اسم الفيلم (المدخل الوحيد من المستخدم)"
+        type: string
+        required: false
+      link:
+        description: "اللينك المباشر اللي التطبيق لقطه"
+        type: string
+        required: false
+      poster:
+        description: "البوستر اللي التطبيق لقطه"
+        type: string
+        required: false
+      run:
+        description: "runId رجع من خطوة الاسم"
+        type: string
+        required: false
+      dv:
+        description: "التطبيق أكد اللينك بنفسه"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: intake
+  cancel-in-progress: false
+jobs:
+  intake:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
+      IN_NAME: ${{ inputs.name }}
+      IN_LINK: ${{ inputs.link }}
+      IN_POSTER: ${{ inputs.poster }}
+      IN_RUN: ${{ inputs.run }}
+      IN_DV: ${{ inputs.dv }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: intake
+        run: |
+          set -euo pipefail
+          args=(--name "$IN_NAME")
+          if [ -n "$IN_LINK" ]; then args+=(--link "$IN_LINK"); fi
+          if [ -n "$IN_POSTER" ]; then args+=(--poster "$IN_POSTER"); fi
+          if [ -n "$IN_RUN" ]; then args+=(--run "$IN_RUN"); fi
+          if [ "$IN_DV" = "true" ]; then args+=(--dv); fi
+          node tools/intake.mjs "${args[@]}"

@@ -74,7 +74,12 @@ def main():
             for it in job.get("items", []):
                 item = it.get("id", "")
                 if not item or it.get("ext") == "done": continue
-                st = fs(base + "/pjstatus/" + item, t).get("fields", {}) if item else {}
+                # one missing status doc must not take the whole app-jobs scan down with it
+                try:
+                    st = fs(base + "/pjstatus/" + item, t).get("fields", {}) if item else {}
+                except Exception as e:
+                    print(f"  pjstatus {item} unreadable ({e}); treating it as no status")
+                    continue
                 if st.get("stage", {}).get("stringValue") not in ("fetch", "enc") or st.get("state", {}).get("stringValue") != "ok":
                     # enc/ok or fetch/ok both mean the encrypted release is ready
                     if not (st.get("stage", {}).get("stringValue") == "enc" and st.get("state", {}).get("stringValue") == "running"): continue
@@ -84,7 +89,7 @@ def main():
                     pj_series.append((tid, path))
                 work.setdefault(item, (tid, path)); server_items.add(item)
     except Exception as e:
-        print("hub/pjobs scan skipped:", e)
+        print("app-jobs scan skipped (hub/pjobs):", e)
     print("candidates:", sorted(work))
     runs = json.loads(gh("run", "list", "-R", REPO, "-w", "publish_ext.yml", "-L", "100", "--json", "displayTitle,status,conclusion").stdout or "[]")
     for vid, (tid, path) in sorted(work.items()):

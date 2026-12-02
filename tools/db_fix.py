@@ -424,3 +424,8 @@ if MODE == 'pilot':
             print('  JOB', json.dumps({k: j.get(k) for k in ('id', 'type', 'query', 'title', 'titleId', 'metaState', 'auto', 'note', 'existing', 'tmdbId')}, ensure_ascii=False)[:400])
             for it in j.get('items', []) or []:
                 print('    ITEM', json.dumps(it, ensure_ascii=False)[:400])
+        st = all_docs(proj, 'pjstatus')
+        print(f'pilot {proj}: pjstatus ids {sorted(st)}')
+        pq = all_docs(proj, 'pqueue')
+        print(f'pilot {proj}: pqueue ids {sorted(pq)}')
+        print(f'pilot {proj}: item mx5eorsqsrh in pjstatus: {("mx5eorsqsrh" in st)} | in pqueue: {("mx5eorsqsrh" in pq)}')

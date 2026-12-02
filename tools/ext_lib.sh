@@ -149,6 +149,21 @@ verify_one() {
       rm -rf "$tmpd"
       [ "$h" = "$want" ] && return 0
       echo "  telegram: read-back sha $h != expected $want" >&2; return 1 ;;
+    kdrive)
+      # kd://<drive>/<file id>: the api download endpoint is the only way to the bytes, and it needs
+      # the token. curl on the ref itself fails, which is how every kdrive copy used to read as
+      # unverified and never counted toward the gate.
+      tmpd="$(mktemp -d)" || return 1
+      local kd_d kd_f
+      kd_d="$(printf '%s' "$ref" | cut -d/ -f3)"; kd_f="$(printf '%s' "$ref" | cut -d/ -f4)"
+      if ! curl -sS -f --max-time 1800 -H "Authorization: Bearer $cred" \
+          -o "$tmpd/f" "https://api.infomaniak.com/2/drive/$kd_d/files/$kd_f/download"; then
+        rm -rf "$tmpd"; echo "  kdrive: read-back failed for $ref" >&2; return 1
+      fi
+      h="$(sha256sum "$tmpd/f" | awk '{print $1}')"
+      rm -rf "$tmpd"
+      [ "$h" = "$want" ] && return 0
+      echo "  kdrive: read-back sha $h != expected $want" >&2; return 1 ;;
     *) return 2 ;;
   esac
 }

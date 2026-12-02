@@ -68,12 +68,13 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
     local vp=()
     for i in "${!flks[@]}"; do
       ( u="$(cat "res/$tname.u/$i")"
-        if [ "${u#tg://}" != "$u" ]; then
-          verify_one telegram "$tcred" "$tbase" "$u" "${sha[${flks[$i]}]}" || { echo "  READ-BACK FAILED: $u"; exit 1; }
-        else
+        case "$u" in tg://*|kd://*|mf://*)
+          vprov=telegram; case "$u" in kd://*) vprov=kdrive ;; mf://*) vprov=mediafire ;; esac
+          verify_one "$vprov" "$tcred" "$tbase" "$u" "${sha[${flks[$i]}]}" || { echo "  READ-BACK FAILED: $u"; exit 1; } ;;
+        *)
           g="$(curl -sfL --max-time 900 "$u" | sha256sum | cut -d' ' -f1)" || { echo "  GET failed: $u"; exit 1; }
-          [ "$g" = "${sha[${flks[$i]}]}" ] || { echo "  HASH MISMATCH: $u"; exit 1; }
-        fi ) &
+          [ "$g" = "${sha[${flks[$i]}]}" ] || { echo "  HASH MISMATCH: $u"; exit 1; } ;;
+        esac ) &
       vp+=($!)
     done
     for pid in "${vp[@]}"; do wait "$pid" || ok=0; done

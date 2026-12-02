@@ -23,15 +23,17 @@ FS="https://firestore.googleapis.com/v1/projects/$FS_PROJECT/databases/(default)
 fsdel() { curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $TOKEN" "$FS/$1"; }
 
 # provider creds from EXT_TARGETS
-PDK=""; GLP=""; HFT=""; HFR=""
+PDK=""; GLP=""; HFT=""; HFR=""; KDK=""; KDB=""
 while IFS='|' read -r p pn pc pb; do
-  case "$pn" in pixeldrain) PDK="$pc" ;; gitlab) GLP="$pc"; GLB="$pb" ;; huggingface|hf) HFT="$pc"; HFR="$pb" ;; esac
+  case "$pn" in pixeldrain) PDK="$pc" ;; gitlab) GLP="$pc"; GLB="$pb" ;; huggingface|hf) HFT="$pc"; HFR="$pb" ;; kdrive) KDK="$pc"; KDB="$pb" ;; esac
 done <<< "${EXT_TARGETS:-}"
 GLPID="$(printf '%s' "${GLB:-}" | sed -n 's|.*/projects/\([0-9]*\)/.*|\1|p')"
 
 echo "== purge $ID =="
 
 # 1) provider copies (collect pixeldrain ids from vmirrors BEFORE deleting the doc)
+# telegram copies have no deletion path yet: a part or manifest is a channel document, and the bot
+# API only deletes by message id, which the manifest does not record. Noted, not handled.
 VM="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/vmirrors/$ID" 2>/dev/null || true)"
 if [ -n "$PDK" ]; then
   pdids="$(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue | select(contains("pixeldrain")) | split("/")[-1]' 2>/dev/null | sort -u)"
@@ -54,6 +56,20 @@ if [ -n "$HFT" ] && [ -n "$HFR" ]; then
     } > /tmp/purge_hf.ndjson
     echo "hf delete: $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $HFT" -H 'Content-Type: application/x-ndjson' --data-binary @/tmp/purge_hf.ndjson "https://huggingface.co/api/datasets/$HFR/commit/main")"
   fi
+fi
+
+if [ -n "$KDK" ] && [ -n "$KDB" ]; then
+  # kDrive refs are kd://<drive>/<file id>: collect the registered ones before the doc is deleted,
+  # then scan the upload folder for orphans - an upload that died before the gate counted it is
+  # still ciphertext sitting in the drive with no ref anywhere (that is how the two test uploads of
+  # six files each survived their purge)
+  kdids="$(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue | select(startswith("kd://")) | split("/") | .[2]' 2>/dev/null | sort -u)"
+  kdscan="$(curl -sf --max-time 120 -H "Authorization: Bearer $KDK" "https://api.infomaniak.com/2/drive/$KDB/files/1/files?per_page=500" \
+    | jq -r --arg id "$ID" '.data[]? | select((.name // "") | test("^(" + $id + "[-.]|hc_" + $id + ")")) | .id' 2>/dev/null)"
+  for f in $(printf '%s\n%s\n' "$kdids" "$kdscan" | sort -u); do
+    [ -n "$f" ] || continue
+    echo "kdrive delete $f: $(curl -s -o /dev/null -w '%{http_code}' --max-time 120 -X DELETE -H "Authorization: Bearer $KDK" "https://api.infomaniak.com/2/drive/$KDB/files/$f")"
+  done
 fi
 
 # 2) firestore docs

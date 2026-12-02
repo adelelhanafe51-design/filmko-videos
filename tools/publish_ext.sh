@@ -9,8 +9,13 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ID="${ID:?video id required}"          # e.g. mwznov84f5z
 REPO="${REPO:?owner/repo required}"    # filmko-videos repo
 TAG="v-$ID"
-MIN_COPIES="${MIN_COPIES:-2}"
-# EXT_TARGETS: one per line: provider|name|credential|base (gitlab|pixeldrain|hf)
+MIN_COPIES="${MIN_COPIES:-3}"
+# EXT_TARGETS: one per line: provider|name|credential|base
+#   (pixeldrain|hf|telegram|pcloud|kdrive|cloudinary|mediafire; for telegram the credential is the
+#    bot token list and the base is the chat id, and the ref it returns is tg://<chat>/<fid>, or
+#    tg://<chat>/m:<manifest fid> for a file that had to be split into parts)
+# EXT_DROP: providers to ignore even though the secret still lists them (comma list).
+# EXT_EXTRA: extra target lines to append to EXT_TARGETS (same shape).
 # FIREBASE_SA: service account JSON (main project). FIREBASE_PROJECT overrides project id.
 # DRY_RUN=1: do everything except Firestore writes and GitHub deletion.
 
@@ -48,7 +53,9 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
   local tprov="$1" tname="$2" tcred="$3" tbase="$4" ok=1 i f got
   echo "== target $tname ($tprov) =="
   mkdir -p "res/$tname.u"
-  if [ "$tprov" = hf ]; then
+  if [ "$tprov" = hf ] || [ "$tprov" = telegram ]; then
+    # serial uploads: hf commits one file at a time, and telegram allows 20 documents a minute per
+    # bot and chat, so parallel sendDocument calls would only bounce off a 429
     for i in "${!flks[@]}"; do
       upload_one "$tprov" "$tcred" "$tbase" "${flks[$i]}" > "res/$tname.u/$i" || { echo "  upload failed: ${flks[$i]}"; ok=0; break; }
     done
@@ -61,7 +68,15 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
     for pid in "${pids[@]}"; do wait "$pid" || ok=0; done
     [ "$ok" = 1 ] || echo "  upload failed on $tname"
   fi
-  if [ "$ok" = 1 ]; then
+  if [ "$ok" = 1 ] && [ "$tprov" = telegram ]; then
+    # a telegram ref is not a URL, so the bytes are read back through the bot API and hashed. Serial,
+    # so a long video never holds several copies of itself on the runner's disk at once.
+    for i in "${!flks[@]}"; do
+      u="$(cat "res/$tname.u/$i")"
+      verify_one telegram "$tcred" "$tbase" "$u" "${sha[${flks[$i]}]}" || { echo "  telegram verify failed: $u"; ok=0; break; }
+    done
+    if [ "$ok" = 1 ]; then echo "  telegram read-back verified (${#flks[@]} files, hashes match)"; fi
+  elif [ "$ok" = 1 ]; then
     local vp=()
     for i in "${!flks[@]}"; do
       ( u="$(cat "res/$tname.u/$i")"
@@ -82,7 +97,7 @@ while IFS='|' read -r tprov tname tcred tbase; do
   if provider_disabled "$tname"; then echo "== target $tname: disabled from the admin app, skipped =="; continue; fi
   run_target "$tprov" "$tname" "$tcred" "$tbase" &
   tpids+=($!); tnames+=("$tname")
-done <<< "${EXT_TARGETS:-}"
+done <<< "$(ext_targets_effective)"
 for pid in "${tpids[@]}"; do wait "$pid" || true; done
 for tname in "${tnames[@]}"; do
   if [ -f "res/$tname.ok" ]; then verified_targets+=("$tname"); target_urls["$tname"]="$(cat "res/$tname.urls")"; fi
@@ -263,6 +278,41 @@ fspatch "vmirrors/$ID" "$mfields"
 
 echo "Firestore updated: $TARGET_DOC vkeys/$ID vmirrors/$ID"
 
+# ---- moved registry: record the id BEFORE anything leaves GitHub ----
+# A release that leaves GitHub with no line in moved.txt is a hole: mirror_sync restores .flk files
+# from the mirror repos and the object store by tag, so it would put this id straight back, and
+# health_check only sweeps the ids it can read here. So this write gates the deletion below, the
+# same way MIN_COPIES gates the Firestore write.
+gh release view moved -R "$REPO" >/dev/null 2>&1 || gh release create moved -R "$REPO" -t moved -n "ids moved to external storage" --prerelease >/dev/null 2>&1 || true
+rm -f moved.txt moved_back.txt
+for i in 1 2 3; do
+  gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/null 2>&1 && break
+  sleep 3
+done
+# a registry that has never been written has no moved.txt asset: that is the normal first run, not a
+# read failure (the old code treated it as one and silently recorded nothing at all)
+[ -f moved.txt ] || { : > moved.txt; echo "moved.txt: registry has no asset yet - starting a new one"; }
+grep -qxF "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
+moved_ok=0
+for i in 1 2 3; do
+  gh release upload moved moved.txt -R "$REPO" --clobber >/dev/null 2>&1
+  gh release download moved -R "$REPO" -p moved.txt -O moved_back.txt --clobber >/dev/null 2>&1 || { rm -f moved_back.txt; sleep 3; continue; }
+  missing=0
+  while IFS= read -r line; do
+    [ -n "$line" ] && ! grep -qxF "$line" moved_back.txt && missing=1
+  done < moved.txt
+  if [ "$missing" = 0 ]; then moved_ok=1; break; fi
+  # union-merge: a concurrent publish for another id must not lose entries
+  cat moved_back.txt >> moved.txt; sort -u moved.txt -o moved.txt; sleep 2
+done
+rm -f moved_back.txt
+if [ "$moved_ok" != 1 ]; then
+  pjstatus publish_ext failed unknown "سجل النقل moved.txt ما اتسجلش - الفيديو لسه على GitHub"
+  echo "ABORT: moved.txt does not list $ID after 3 tries - GitHub release untouched (mirror_sync would resurrect it)"
+  exit 1
+fi
+echo "moved.txt: $ID recorded (registry now $(grep -c . moved.txt) ids)"
+
 # ---- delete from GitHub ONLY now (primary + every mirror repo) ----
 for f in "${flks[@]}" "$ID.key" "$ID.mirrors.json"; do
   gh release delete-asset "$TAG" "$f" -R "$REPO" -y >/dev/null 2>&1 &
@@ -275,30 +325,6 @@ if [ -n "${MIRROR_REPOS:-}" ]; then
     GH_TOKEN="$mt" gh release delete "$TAG" -R "$mr" -y --cleanup-tag >/dev/null 2>&1 || true
     echo "mirror $mr cleaned"
   done <<< "$MIRROR_REPOS"
-fi
-# registry so mirror-sync never resurrects this id into GitHub
-gh release view moved -R "$REPO" >/dev/null 2>&1 || gh release create moved -R "$REPO" -t moved -n "ids moved to external storage" --prerelease >/dev/null 2>&1 || true
-for i in 1 2 3; do
-  gh release download moved -R "$REPO" -p moved.txt -O moved.txt --clobber >/dev/null 2>&1 && break
-  sleep 3
-done
-if [ ! -f moved.txt ]; then
-  echo "WARN: moved registry unreadable - $ID NOT recorded; record it manually"
-else
-  grep -qx "$ID" moved.txt 2>/dev/null || echo "$ID" >> moved.txt
-  # union-merge: a concurrent publish for another id must not lose entries
-  for i in 1 2 3; do
-    gh release upload moved moved.txt -R "$REPO" --clobber
-    gh release download moved -R "$REPO" -p moved.txt -O moved_back.txt --clobber >/dev/null 2>&1 || break
-    missing=0
-    while IFS= read -r line; do
-      [ -n "$line" ] && ! grep -qx "$line" moved_back.txt && missing=1
-    done < moved.txt
-    [ "$missing" = 0 ] && break
-    cat moved_back.txt >> moved.txt
-    sort -u moved.txt -o moved.txt
-    sleep 2
-  done
 fi
 pjstatus done ok
 echo "done: $ID moved off GitHub to ${verified_targets[*]}"

@@ -20,8 +20,8 @@ on:
         type: boolean
         default: true
       min_copies:
-        description: verified external copies required before any deletion
-        default: "2"
+        description: verified external copies required before any deletion (3 = the gate rule)
+        default: "3"
 permissions:
   contents: write
 concurrency:
@@ -42,6 +42,10 @@ jobs:
       NAME: ${{ inputs.name }}
       MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
       EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
+      # gitlab answers 401 to a client with no token: it was the app's first source for every quality,
+      # so every play paid a failed request before falling through. Retired without rewriting the secret.
+      EXT_DROP: gitlab
+      EXT_EXTRA: telegram|telegram|${{ secrets.TG_BOT_TOKEN }},${{ secrets.TG_BOT_TOKEN_2 }}|${{ secrets.TG_CHAT_ID }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
       SEAL_KEY: ${{ secrets.SEAL_KEY }}
       TMDB_KEY: ${{ secrets.TMDB_KEY }}

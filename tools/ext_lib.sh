@@ -1,13 +1,33 @@
 #!/usr/bin/env bash
 # ext_lib.sh - shared external-storage adapter for filmko pipelines.
 # EXT_TARGETS lines: provider|name|credential|base
-#   gitlab    | <PAT>        | https://gitlab.com/api/v4/projects/<pid>/packages/generic
 #   pixeldrain| <api key>    | https://pixeldrain.com/api
 #   hf        | <write token>| <owner>/<dataset-repo>   (public dataset, encrypted blobs only)
+#   kdrive    | <api token>  | <drive_id>
+#   telegram  | <bot tokens> | <chat id>   (one token, a comma list, or a JSON array)
+#
+# gitlab is gone on purpose: it answers 401 to a client with no token, so while it was a target it
+# was the app's FIRST source for every quality and every play paid a failed request. EXT_DROP names
+# providers to ignore (comma list, matched against both the provider and the name column) so a
+# target can be retired without rewriting the EXT_TARGETS secret; EXT_EXTRA appends target lines
+# (same provider|name|credential|base shape) that the secret does not carry.
+ext_targets_effective() { # -> the EXT_TARGETS lines this run may use
+  local line p n drop=" ${EXT_DROP:-} "
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    p="${line%%|*}"; n="$(printf '%s' "$line" | cut -d'|' -f2)"
+    case "$drop" in
+      *" $p "*) echo "ext_targets: dropped provider $p" >&2; continue ;;
+      *" $n "*) echo "ext_targets: dropped target $n ($p)" >&2; continue ;;
+    esac
+    printf '%s\n' "$line"
+  done <<< "${EXT_TARGETS:-}"
+  [ -n "${EXT_EXTRA:-}" ] && printf '%s\n' "$EXT_EXTRA"
+  return 0
+}
 
-ext_public_url() { # provider base filename -> canonical public url for gitlab/hf (pixeldrain: n/a)
+ext_public_url() { # provider base filename -> canonical public url for hf (pixeldrain: n/a)
   case "$1" in
-    gitlab) printf '%s\n' "$2/filmko/$ID/$3" ;;
     hf)     printf '%s\n' "https://huggingface.co/datasets/$2/resolve/main/$3" ;;
   esac
 }
@@ -42,12 +62,11 @@ PYX
 }
 
 # ext_fetch() - download one uploaded copy for hash verification, using the
-# provider's own auth where the public URL is not tokenless (gitlab private
-# packages need PRIVATE-TOKEN; kdrive has no direct url at all).
+# provider's own auth where the public URL is not tokenless (kdrive has no
+# direct url at all).
 ext_fetch() { # provider cred url -> bytes on stdout
   local prov="$1" cred="$2" url="$3" r d f
   case "$prov" in
-    gitlab) curl -sfL --max-time 900 -H "PRIVATE-TOKEN: $cred" "$url" ;;
     kdrive) r="${url#kd://}"; d="${r%%/*}"; f="${r##*/}"
             curl -sfL --max-time 900 -H "Authorization: Bearer $cred" \
               "https://api.infomaniak.com/2/drive/$d/files/$f/download" ;;
@@ -88,15 +107,122 @@ process.stdin.on("data", (d) => (buf += d)).on("end", () => {
 });' "$1"
 }
 
+# ---- telegram: one bot+chat is allowed 20 documents a minute, and a 429 names its own wait ----
+# Every upload goes through tg_doc so a publish of a long video neither trips the limit nor hammers
+# Telegram when it does. Reads (getFile + download) are not rate limited the same way.
+_TG_WIN_T0=0
+_TG_WIN_N=0
+# A telegram target's credential is one bot token, a comma separated list, or a JSON array. N tokens
+# mean N separate 20-documents-a-minute buckets and N upload streams, and the manifest records which
+# bot owns each part so reads go back to the bot that can serve them.
+tg_tokens() { # cred -> one token per line
+  case "$1" in
+    \[*) printf '%s' "$1" | jq -r '.[]' ;;
+    *,*) printf '%s\n' "$1" | tr ',' '\n' ;;
+    *)   printf '%s\n' "$1" ;;
+  esac
+}
+
+tg_doc() { # bot_token chat_id file name -> file_id on stdout
+  local tok="$1" chat="$2" f="$3" name="$4" now resp ok ra try
+  for try in 1 2 3 4 5; do
+    now="$(date +%s)"
+    if [ "$_TG_WIN_T0" = 0 ] || [ $((now - _TG_WIN_T0)) -ge 60 ]; then _TG_WIN_T0="$now"; _TG_WIN_N=0; fi
+    if [ "$_TG_WIN_N" -ge 18 ]; then
+      sleep $(( 61 - (now - _TG_WIN_T0) )); _TG_WIN_T0="$(date +%s)"; _TG_WIN_N=0
+    fi
+    _TG_WIN_N=$((_TG_WIN_N + 1))
+    resp="$(curl -sS --max-time 1800 -F "chat_id=$chat" -F "document=@$f;filename=$name" \
+      "https://api.telegram.org/bot$tok/sendDocument" 2>/dev/null)" || resp=""
+    ok="$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null)"
+    if [ "$ok" = true ]; then printf '%s\n' "$(printf '%s' "$resp" | jq -r '.result.document.file_id')"; return 0; fi
+    ra="$(printf '%s' "$resp" | jq -r '.parameters.retry_after // 0' 2>/dev/null)"
+    case "$ra" in ''|null|0) ra=5 ;; esac
+    [ "$ra" -gt 120 ] 2>/dev/null && ra=120
+    sleep "$ra"
+  done
+  echo "telegram: sendDocument failed: $(printf '%s' "$resp" | head -c 200 | tr -d '\r\n')" >&2
+  return 1
+}
+
+tg_get() { # bot_token file_id dest -> downloads through the bot API (a bot can only read its own files)
+  local tok="$1" fid="$2" dest="$3" j path
+  j="$(curl -sS --max-time 120 "https://api.telegram.org/bot$tok/getFile?file_id=$(printf '%s' "$fid" | jq -sRr @uri)" 2>/dev/null)" || return 1
+  [ "$(printf '%s' "$j" | jq -r '.ok // false')" = true ] \
+    || { echo "telegram: getFile refused: $(printf '%s' "$j" | head -c 160 | tr -d '\r\n')" >&2; return 1; }
+  path="$(printf '%s' "$j" | jq -r '.result.file_path')"
+  curl -sS -f --max-time 1800 -o "$dest" "https://api.telegram.org/file/bot$tok/$path"
+}
+
+# verify_one <provider> <cred> <base> <ref> <expected sha256> -> 0 when the bytes behind the ref hash
+# to expected. HTTP providers are verified by publish_ext.sh with a plain GET; a telegram ref has no
+# URL at all, so its bytes are read back through the bot API and hashed here - manifest first, then
+# every part in order, exactly the way the app assembles it.
+verify_one() {
+  local prov="$1" cred="$2" base="$3" ref="$4" want="$5" tail tmpd man cnt i fid psize psha pbot h n _t
+  case "$prov" in
+    telegram)
+      tail="${ref##*/}"
+      tmpd="$(mktemp -d)" || return 1
+      local -a toks=()
+      while IFS= read -r _t; do [ -n "$_t" ] && toks+=("$_t"); done < <(tg_tokens "$cred")
+      [ "${#toks[@]}" -ge 1 ] || { rm -rf "$tmpd"; echo "  telegram: no bot token" >&2; return 1; }
+      if [ "${tail#m:}" != "$tail" ]; then
+        man="$tmpd/manifest.json"
+        # the manifest is always bot 0's: the worker resolves the ref itself with bot index 0
+        tg_get "${toks[0]}" "${tail#m:}" "$man" || { rm -rf "$tmpd"; echo "  telegram: manifest unreadable" >&2; return 1; }
+        cnt="$(jq -r '.parts | length' "$man" 2>/dev/null)"
+        [ "${cnt:-0}" -ge 1 ] 2>/dev/null || { rm -rf "$tmpd"; echo "  telegram: manifest has no parts" >&2; return 1; }
+        for i in $(seq 0 $((cnt - 1))); do
+          fid="$(jq -r ".parts[$i].file_id" "$man")"
+          psize="$(jq -r ".parts[$i].size" "$man")"
+          psha="$(jq -r ".parts[$i].sha256 // empty" "$man")"
+          pbot="$(jq -r ".parts[$i].bot // 0" "$man")"
+          [ "$pbot" -lt "${#toks[@]}" ] 2>/dev/null || pbot=0
+          tg_get "${toks[$pbot]}" "$fid" "$tmpd/p$i" || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) unreadable on bot $pbot" >&2; return 1; }
+          n="$(stat -c%s "$tmpd/p$i")"
+          [ "$n" = "$psize" ] || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) is $n bytes, manifest says $psize" >&2; return 1; }
+          if [ -n "$psha" ]; then
+            h="$(sha256sum "$tmpd/p$i" | awk '{print $1}')"
+            [ "$h" = "$psha" ] || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) sha mismatch" >&2; return 1; }
+          fi
+        done
+        h="$( { for i in $(seq 0 $((cnt - 1))); do cat "$tmpd/p$i"; done; } | sha256sum | awk '{print $1}')"
+      else
+        tg_get "${toks[0]}" "$tail" "$tmpd/whole" || { rm -rf "$tmpd"; echo "  telegram: file unreadable" >&2; return 1; }
+        h="$(sha256sum "$tmpd/whole" | awk '{print $1}')"
+      fi
+      rm -rf "$tmpd"
+      [ "$h" = "$want" ] && return 0
+      echo "  telegram: read-back sha $h != expected $want" >&2; return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# ext_probe_ref provider cred ref -> 0 when the copy is still there. Cheap check (metadata only, no
+# full download) for the providers whose refs are not plain URLs, so a sweep does not have to hash a
+# whole film to know its copy exists.
+ext_probe_ref() {
+  local prov="$1" cred="$2" ref="$3" d f fid j t
+  case "$prov" in
+    kdrive)
+      d="$(printf '%s' "$ref" | cut -d/ -f3)"; f="$(printf '%s' "$ref" | cut -d/ -f4)"
+      curl -sf --max-time 60 -H "Authorization: Bearer $cred" \
+        "https://api.infomaniak.com/2/drive/$d/files/$f" >/dev/null ;;
+    telegram)
+      fid="${ref##*/}"; [ "${fid#m:}" != "$fid" ] && fid="${fid#m:}"
+      for t in $(tg_tokens "$cred"); do
+        j="$(curl -sS --max-time 60 "https://api.telegram.org/bot$t/getFile?file_id=$(printf '%s' "$fid" | jq -sRr @uri)" 2>/dev/null)"
+        [ "$(printf '%s' "$j" | jq -r '.ok // false' 2>/dev/null)" = true ] && return 0
+      done
+      return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
 upload_one() { # provider cred base file -> prints public url
   local prov="$1" cred="$2" base="$3" f="$4" resp fid
   case "$prov" in
-    gitlab)
-      local gcode
-      gcode="$(curl -s -o /tmp/gl_resp.txt -w '%{http_code}' --retry 2 --retry-delay 3 -X PUT -H "PRIVATE-TOKEN: $cred" -H 'Content-Type: application/octet-stream' \
-        -T "$f" "$base/filmko/$ID/$(basename "$f")")" || gcode="curl-fail"
-      case "$gcode" in 2*) : ;; *) echo "gitlab upload HTTP $gcode: $(head -c 200 /tmp/gl_resp.txt 2>/dev/null | tr -d '\r\n')" >&2; return 1 ;; esac
-      printf '%s\n' "$base/filmko/$ID/$(basename "$f")" ;;
     pixeldrain)
       resp="$(curl -sf -u ":$cred" -F "file=@$f" "$base/file")" || return 1
       fid="$(printf '%s' "$resp" | jq -r .id)"; [ -n "$fid" ] && [ "$fid" != null ] || return 1
@@ -131,12 +257,44 @@ PY
       resp="$(curl -sf --retry 2 --retry-delay 3 -F "file=@$f" -F "public_id=$pub" -F "timestamp=$ts" -F "api_key=$ck" -F "signature=$sig" \
         "https://api.cloudinary.com/v1_1/$base/raw/upload")" || return 1
       printf '%s\n' "$(printf '%s' "$resp" | jq -r '.secure_url // empty')" ;;
-    telegram) # cred=bot_token base=chat_id ; tg://<file_id> ref, resolved to a direct bot-api file url at probe time
-      [ "$(stat -c%s "$f")" -le 52428800 ] || { echo "telegram part >50MB" >&2; return 1; }
-      resp="$(curl -sf --retry 2 --retry-delay 3 -F "chat_id=$base" -F "document=@$f" \
-        "https://api.telegram.org/bot$cred/sendDocument")" || return 1
-      fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"; [ -n "$fid" ] || return 1
-      printf '%s\n' "tg://$base/$fid" ;;
+    telegram) # cred=bot token(s) base=chat_id ; 18 MiB parts + a manifest -> tg://<chat>/m:<manifest fid>
+      # The bot API serves at most 20 MB per getFile, so a whole video can never be fetched back in one
+      # piece. Every part is uploaded as its own document and hashed, a manifest is uploaded last, and
+      # the ref points at the manifest; the worker and the app assemble the parts in order.
+      # A file that fits in one document gets a plain tg://<chat>/<fid> ref instead.
+      local sz tmpd part n=0 parts_json whole psha psz bi nb
+      local -a toks=()
+      while IFS= read -r _t; do [ -n "$_t" ] && toks+=("$_t"); done < <(tg_tokens "$cred")
+      nb="${#toks[@]}"
+      [ "$nb" -ge 1 ] || { echo "telegram: no bot token" >&2; return 1; }
+      sz="$(stat -c%s "$f")" || return 1
+      [ "$sz" -gt 0 ] || { echo "telegram: empty file" >&2; return 1; }
+      if [ "$sz" -le 18874368 ]; then
+        # a single document is read back by the worker with bot 0, so bot 0 uploads it
+        fid="$(tg_doc "${toks[0]}" "$base" "$f" "$(basename "$f")")" || { echo "telegram: upload failed" >&2; return 1; }
+        printf '%s\n' "tg://$base/$fid"
+        return 0
+      fi
+      tmpd="$(mktemp -d)" || return 1
+      split -b 18874368 -d -a 3 "$f" "$tmpd/p." || { rm -rf "$tmpd"; echo "telegram: split failed" >&2; return 1; }
+      parts_json=""
+      for part in "$tmpd"/p.*; do
+        n=$((n + 1))
+        bi=$(( (n - 1) % nb ))
+        fid="$(tg_doc "${toks[$bi]}" "$base" "$part" "$(basename "$f").p$(printf '%03d' $((n - 1)))")" \
+          || { rm -rf "$tmpd"; echo "telegram: part $n upload failed on bot $bi" >&2; return 1; }
+        psha="$(sha256sum "$part" | awk '{print $1}')"
+        psz="$(stat -c%s "$part")"
+        parts_json="${parts_json:+$parts_json,}{\"i\":$n,\"bot\":$bi,\"file_id\":\"$fid\",\"size\":$psz,\"sha256\":\"$psha\"}"
+      done
+      whole="$(sha256sum "$f" | awk '{print $1}')"
+      mf="$tmpd/$(basename "$f").tgmanifest.json"
+      printf '{"v":2,"name":"%s","size":%s,"part":18874368,"sha256":"%s","bots":%s,"parts":[%s],"at":%s}' \
+        "$(basename "$f")" "$sz" "$whole" "$nb" "$parts_json" "$(date +%s)000" > "$mf"
+      fid="$(tg_doc "${toks[0]}" "$base" "$mf" "$(basename "$f").tgmanifest.json")" \
+        || { rm -rf "$tmpd"; echo "telegram: manifest upload failed" >&2; return 1; }
+      rm -rf "$tmpd"
+      printf '%s\n' "tg://$base/m:$fid" ;;
     mediafire) # cred=email:app_id:api_key:password (password last, may contain colons) ; mf://<quickkey> ref, direct_download resolved at probe time
       local mf_em mf_rest mf_aid mf_key mf_pw mf_sig mf_tok mf_ukey mf_i
       mf_em="${cred%%:*}"; mf_rest="${cred#*:}"

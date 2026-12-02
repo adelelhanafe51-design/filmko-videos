@@ -20,9 +20,11 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       ID: ${{ inputs.id }}
-      MIN_COPIES: "2"
+      MIN_COPIES: "3"
       REPO: ${{ github.repository }}
       EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
+      EXT_DROP: gitlab
+      EXT_EXTRA: telegram|telegram|${{ secrets.TG_BOT_TOKEN }},${{ secrets.TG_BOT_TOKEN_2 }}|${{ secrets.TG_CHAT_ID }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
     steps:
       - uses: actions/checkout@v5

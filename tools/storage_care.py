@@ -31,22 +31,9 @@ def sa_token():
 def fsget(url, t):
     return json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + t})))
 def provider(u):
-    h = urllib.parse.urlparse(u).netloc
     if u.startswith("kd://"): return "kdrive"
-    if u.startswith("kd://"):
-        t = targets(DISABLED).get("kdrive")
-        if not t:
-            return u
-        try:
-            parts = u[5:].split("/")
-            req = urllib.request.Request(
-                "https://api.infomaniak.com/2/drive/" + parts[0] + "/files/" + parts[1] + "/download",
-                headers={"Authorization": "Bearer " + t[1]})
-            r = urllib.request.urlopen(req, timeout=30)
-            return r.geturl()
-        except Exception:
-            return u
     if u.startswith("tg://"): return "telegram"
+    h = urllib.parse.urlparse(u).netloc
     if u.startswith("mf://"): return "mediafire"
     if "pcloud" in h: return "pcloud"
     if "infomaniak" in h: return "kdrive"
@@ -55,24 +42,49 @@ def provider(u):
     return "gitlab" if "gitlab" in h else "pixeldrain" if "pixeldrain" in h else "hf" if "huggingface" in h else "other"
 
 def resolve(u):
-    """Resolve indirect provider URLs to a direct-download URL before probing.
-    mediafire file pages -> API normal_download link. tg://file_id -> bot-api file url."""
+    """Resolve a ref to (direct url, extra request headers) before probing or hashing.
+    kd://drive/file -> the api download endpoint, which needs the bearer token (this is why every
+    kdrive copy used to read as dead: the resolver returned the ref unchanged and urlopen choked on
+    the kd:// scheme). tg://file_id -> bot-api file url. mf://key -> api direct link."""
+    if u.startswith("kd://"):
+        t = targets(DISABLED).get("kdrive")
+        if not t:
+            return u, {}
+        try:
+            d, f = u[5:].split("/")[:2]
+            return ("https://api.infomaniak.com/2/drive/" + d + "/files/" + f + "/download",
+                    {"Authorization": "Bearer " + t[1]})
+        except Exception:
+            return u, {}
     if u.startswith("tg://"):
         t = targets(DISABLED).get("telegram")
         if not t:
-            return u
+            return u, {}
         try:
             fid = u.rsplit("/", 1)[-1]
+            if fid.startswith("m:"):
+                # a split file: the manifest names the parts, and each part lives on the bot that
+                # uploaded it. Resolving to the manifest's first part is enough to know it is there.
+                j = json.load(urllib.request.urlopen(
+                    "https://api.telegram.org/bot" + t[1] + "/getFile?file_id=" + urllib.parse.quote(fid[2:]), timeout=30))
+                m = json.load(urllib.request.urlopen(
+                    "https://api.telegram.org/file/bot" + t[1] + "/" + j["result"]["file_path"], timeout=60))
+                idx = m["parts"][0]["bot"]
+                fid = m["parts"][0]["file_id"]
+                toks = [x for x in t[1].split(",") if x]
+                tok = toks[idx] if idx < len(toks) else toks[0]
+            else:
+                tok = [x for x in t[1].split(",") if x][0]
             j = json.load(urllib.request.urlopen(
-                "https://api.telegram.org/bot" + t[1] + "/getFile?file_id=" + urllib.parse.quote(fid), timeout=30))
+                "https://api.telegram.org/bot" + tok + "/getFile?file_id=" + urllib.parse.quote(fid), timeout=30))
             fp = j["result"]["file_path"]
-            return "https://api.telegram.org/file/bot" + t[1] + "/" + fp
+            return "https://api.telegram.org/file/bot" + tok + "/" + fp, {}
         except Exception:
-            return u
+            return u, {}
     if u.startswith("mf://"):
         t = targets(DISABLED).get("mediafire")
         if not t:
-            return u
+            return u, {}
         try:
             em, aid, key, pw = t[1].split(":", 3)
             import hashlib as _hl
@@ -85,17 +97,15 @@ def resolve(u):
             j = json.load(urllib.request.urlopen(
                 "https://www.mediafire.com/api/1.5/file/get_links.php?link_type=direct_download&session_token="
                 + st + "&quick_key=" + u[5:] + "&response_format=json", timeout=30))
-            return j["response"]["links"][0]["direct_download"]
+            return j["response"]["links"][0]["direct_download"], {}
         except Exception:
-            return u
-    if provider(u) != "mediafire":
-        return u
-    return u
+            return u, {}
+    return u, {}
 def probe(u):
     """-> (alive, size). Ranged GET of 1 KB (counts as a download for Pixeldrain's expiry timer)."""
-    u = resolve(u)
+    u, hdrs = resolve(u)
     try:
-        r = urllib.request.Request(u, headers={"Range": "bytes=0-1023", "User-Agent": "filmko-care"})
+        r = urllib.request.Request(u, headers={"Range": "bytes=0-1023", "User-Agent": "filmko-care", **hdrs})
         with urllib.request.urlopen(r, timeout=60) as x:
             x.read(1024)
             cr = x.headers.get("Content-Range", "")
@@ -104,9 +114,9 @@ def probe(u):
     except Exception:
         return False, 0
 def sha_of(u, path):
-    u = resolve(u)
+    u, hdrs = resolve(u)
     h = hashlib.sha256(); n = 0
-    r = urllib.request.Request(u, headers={"User-Agent": "filmko-care"})
+    r = urllib.request.Request(u, headers={"User-Agent": "filmko-care", **hdrs})
     with urllib.request.urlopen(r, timeout=900) as x, open(path, "wb") as f:
         while True:
             b = x.read(1 << 20)
@@ -170,7 +180,8 @@ def main():
                         print(vid, fname, "drop", DROP, "->", n, "url(s) removed,", len(keep), "left:",
                               ", ".join(sorted({provider(u) for u in keep})))
                         report["dropped"] = report.get("dropped", 0) + n
-                        urls = keep; changed = True
+                        urls = keep
+                        if not DRY: changed = True
             report["files"] += 1
             res = []
             for u in urls:

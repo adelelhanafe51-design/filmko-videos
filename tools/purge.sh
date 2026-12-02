@@ -23,10 +23,19 @@ FS="https://firestore.googleapis.com/v1/projects/$FS_PROJECT/databases/(default)
 fsdel() { curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $TOKEN" "$FS/$1"; }
 
 # provider creds from EXT_TARGETS
-PDK=""; GLP=""; HFT=""; HFR=""; KDK=""; KDB=""
+PDK=""; GLP=""; HFT=""; HFR=""; KDK=""; KDB=""; MFC=""; CLC=""; CLN=""; PCT=""; PCB=""
 while IFS='|' read -r p pn pc pb; do
-  case "$pn" in pixeldrain) PDK="$pc" ;; gitlab) GLP="$pc"; GLB="$pb" ;; huggingface|hf) HFT="$pc"; HFR="$pb" ;; kdrive) KDK="$pc"; KDB="$pb" ;; esac
-done <<< "${EXT_TARGETS:-}"
+  [ -n "${p:-}" ] || continue
+  case "$p" in
+    pixeldrain) PDK="$pc" ;;
+    gitlab) GLP="$pc"; GLB="$pb" ;;
+    huggingface|hf) HFT="$pc"; HFR="$pb" ;;
+    kdrive) KDK="$pc"; KDB="$pb" ;;
+    mediafire) MFC="$pc" ;;
+    cloudinary) CLC="$pc"; CLN="$pb" ;;
+    pcloud) PCT="$pc"; PCB="${pb:-https://eapi.pcloud.com}" ;;
+  esac
+done <<< "$(printf '%s\n%s\n' "${EXT_TARGETS:-}" "${EXT_EXTRA:-}")"
 GLPID="$(printf '%s' "${GLB:-}" | sed -n 's|.*/projects/\([0-9]*\)/.*|\1|p')"
 
 echo "== purge $ID =="
@@ -73,15 +82,57 @@ if [ -n "$KDK" ] && [ -n "$KDB" ]; then
   done
 fi
 
+# 1c) mediafire: mf://<quickkey> refs, plus any mediafire url in the doc
+if [ -n "$MFC" ]; then
+  mfk="$(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue' 2>/dev/null \
+    | awk '/^mf:\/\//{sub(/^mf:\/\//,""); print; next} /mediafire\.com/{n=split($0,a,"/"); for(i=1;i<n;i++) if(a[i]=="file"){print a[i+1]; break}}' | sort -u | grep -v '^$' || true)"
+  if [ -n "$mfk" ]; then
+    mf_email="${MFC%%:*}"; mf_rest="${MFC#*:}"; mf_app="${mf_rest%%:*}"; mf_rest2="${mf_rest#*:}"
+    mf_key="${mf_rest2%%:*}"; mf_pw="${mf_rest2#*:}"
+    mf_sig="$(printf '%s' "$mf_email$mf_pw$mf_app$mf_key" | sha1sum | cut -d' ' -f1)"
+    mf_st="$(curl -s "https://www.mediafire.com/api/1.5/user/get_session_token.php?email=$(printf '%s' "$mf_email" | jq -sRr @uri)&password=$(printf '%s' "$mf_pw" | jq -sRr @uri)&application_id=$mf_app&signature=$mf_sig&token_version=1&response_format=json" | jq -r '.response.session_token // empty')"
+    if [ -z "$mf_st" ]; then
+      echo "mediafire: no session token - copies left in place"
+    else
+      for k in $mfk; do
+        echo "mediafire delete $k: $(curl -s -o /dev/null -w '%{http_code}' -X POST --data-urlencode "session_token=$mf_st" --data-urlencode "quick_key=$k" --data-urlencode "response_format=json" https://www.mediafire.com/api/1.5/file/delete.php)"
+      done
+    fi
+  fi
+fi
+
+# 1d) cloudinary: delete by public id, resource type read from the url
+if [ -n "$CLC" ] && [ -n "$CLN" ]; then
+  for u in $(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue | select(contains("cloudinary.com"))' 2>/dev/null); do
+    rt="$(printf '%s' "$u" | sed -n 's#.*/\([a-z]*\)/upload/.*#\1#p')"; rt="${rt:-image}"
+    pid="$(printf '%s' "$u" | sed 's#.*/upload/##; s#^v[0-9]*/##; s#\.[A-Za-z0-9]*$##')"
+    echo "cloudinary delete $rt/$pid: $(curl -s -o /dev/null -w '%{http_code}' -X DELETE -u "$CLC" "https://api.cloudinary.com/v1_1/$CLN/resources/$rt/upload?public_ids[]=$(printf '%s' "$pid" | jq -sRr @uri)")"
+  done
+fi
+
+# 1e) pcloud: a publink carries a code, not a file id - resolve it, then delete the file
+if [ -n "$PCT" ]; then
+  for u in $(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue | select(contains("pcloud"))' 2>/dev/null); do
+    code="$(printf '%s' "$u" | sed -n 's#.*code=\([^&]*\).*#\1#p')"
+    [ -n "$code" ] || { echo "pcloud: no code in $u - left in place"; continue; }
+    fid="$(curl -s "${PCB%/}/showpublink?code=$code" | jq -r '.metadata.fileid // .metadata[0].fileid // empty')"
+    if [ -n "$fid" ]; then
+      echo "pcloud delete $fid: $(curl -s -o /dev/null -w '%{http_code}' "${PCB%/}/deletefile?auth=$PCT&fileid=$fid")"
+    else
+      echo "pcloud: could not resolve $u - left in place"
+    fi
+  done
+fi
+
 # 1b) anything left on a provider this script cannot delete must be named, never silently left behind
 leftovers="$(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue' 2>/dev/null | while read -r u; do
   [ -n "$u" ] || continue
   case "$u" in
     *gitlab.com*|*pixeldrain.com*|*huggingface.co*) ;;
     tg://*|*api.telegram.org*) echo "telegram $u" ;;
-    mf://*|*mediafire.com*) echo "mediafire $u" ;;
-    *cloudinary.com*) echo "cloudinary $u" ;;
-    *pcloud*) echo "pcloud $u" ;;
+    mf://*|*mediafire.com*) [ -n "$MFC" ] || echo "mediafire $u" ;;
+    *cloudinary.com*) [ -n "$CLC" ] || echo "cloudinary $u" ;;
+    *pcloud*) [ -n "$PCT" ] || echo "pcloud $u" ;;
     *) echo "unknown $u" ;;
   esac
 done)"

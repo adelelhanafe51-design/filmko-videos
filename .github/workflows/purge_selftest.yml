@@ -1,0 +1,103 @@
+name: purge self-test
+run-name: purge self-test (upload one copy per provider, purge it, prove it is gone)
+# Proves the purge delete path against real copies instead of reasoning about the APIs.
+# It uploads a small file to each provider that has a delete path, registers it under a
+# throwaway id, runs the real purge, and then asks each provider whether the file still exists.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
+      EXT_EXTRA: telegram|telegram|${{ secrets.TG_BOT_TOKEN }},${{ secrets.TG_BOT_TOKEN_2 }}|${{ secrets.TG_CHAT_ID }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: upload, purge, verify
+        shell: bash
+        run: |
+          set -uo pipefail
+          ID="tstpurge$(date -u +%s)"
+          echo "test id: $ID"
+          head -c 2048 /dev/urandom > /tmp/selftest.bin
+          . tools/ext_lib.sh
+          urls=""
+          tried=""
+          while IFS='|' read -r p n c b; do
+            [ -n "${p:-}" ] || continue
+            case "$p" in
+              mediafire|cloudinary|pcloud) ;;
+              *) continue ;;
+            esac
+            echo "== uploading to $p"
+            u="$(upload_one "$p" "$c" "$b" /tmp/selftest.bin 2>/tmp/up_$p.err | tail -1)"
+            if [ -n "$u" ]; then
+              urls="$urls $u"; tried="$tried $p"
+              echo "   $p -> $u"
+            else
+              echo "   $p upload FAILED: $(tail -2 /tmp/up_$p.err | tr '\n' ' ')"
+            fi
+          done <<< "$(ext_targets_effective)"
+          [ -n "$urls" ] || { echo "nothing uploaded, cannot test"; exit 1; }
+
+          echo "== registering vmirrors/$ID"
+          python3 - "$ID" $urls <<'PY'
+          import json, os, sys, time, urllib.parse, urllib.request
+          import jwt
+          tid, urls = sys.argv[1], sys.argv[2:]
+          sa = json.loads(os.environ['FIREBASE_SA']); now = int(time.time())
+          claim = {'iss': sa['client_email'], 'scope': 'https://www.googleapis.com/auth/datastore',
+                   'aud': 'https://oauth2.googleapis.com/token', 'iat': now, 'exp': now + 3600}
+          body = urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                     'assertion': jwt.encode(claim, sa['private_key'], algorithm='RS256')}).encode()
+          tok = json.load(urllib.request.urlopen(urllib.request.Request('https://oauth2.googleapis.com/token', data=body), timeout=30))['access_token']
+          U = f"https://firestore.googleapis.com/v1/projects/{sa['project_id']}/databases/(default)/documents/vmirrors/{tid}"
+          doc = {'fields': {'144': {'arrayValue': {'values': [{'stringValue': u} for u in urls]}}}}
+          r = urllib.request.urlopen(urllib.request.Request(U, data=json.dumps(doc).encode(),
+                headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}, method='PATCH'), timeout=30)
+          print('written', r.status, urls)
+          PY
+
+          echo "== purging $ID"
+          ID="$ID" TITLE_ID="$ID" bash tools/purge.sh 2>&1 | tail -40
+
+          echo "== verifying every copy is gone"
+          fail=0
+          for u in $urls; do
+            case "$u" in
+              mf://*)
+                key="${u#mf://}"
+                mf_cred="$(ext_targets_effective | awk -F'|' '$1=="mediafire"{print $3; exit}')"
+                em="${mf_cred%%:*}"; rest="${mf_cred#*:}"; aid="${rest%%:*}"; rest2="${rest#*:}"
+                apk="${rest2%%:*}"; pw="${rest2#*:}"
+                sig="$(printf '%s%s%s%s' "$em" "$pw" "$aid" "$apk" | openssl dgst -sha1 -hex | awk '{print $NF}')"
+                st="$(curl -sf --get "https://www.mediafire.com/api/1.5/user/get_session_token.php" \
+                  --data-urlencode "email=$em" --data-urlencode "password=$pw" \
+                  -d "application_id=$aid" -d "signature=$sig" -d "token_version=1" -d "response_format=json" \
+                  | jq -r '.response.session_token // empty')"
+                res="$(curl -s "https://www.mediafire.com/api/1.5/file/get_info.php?session_token=$st&quick_key=$key&response_format=json" | jq -r '.response.result // "?"')"
+                if [ "$res" = "Success" ]; then echo "  FAIL mediafire $key still exists"; fail=1
+                else echo "  ok mediafire $key gone (get_info said $res)"; fi
+                ;;
+              *cloudinary.com*)
+                code="$(curl -s -o /dev/null -w '%{http_code}' "$u")"
+                if [ "$code" = "404" ]; then echo "  ok cloudinary gone (404)"; else echo "  FAIL cloudinary still answers $code: $u"; fail=1; fi
+                ;;
+              *pcloud*)
+                code="$(printf '%s' "$u" | sed -n 's#.*code=\([^&]*\).*#\1#p')"
+                r="$(curl -s "https://eapi.pcloud.com/showpublink?code=$code" | jq -r '.result // 0')"
+                if [ "$r" = "0" ]; then echo "  FAIL pcloud publink still resolves"; fail=1; else echo "  ok pcloud gone (result $r)"; fi
+                ;;
+            esac
+          done
+          echo "tested:$tried"
+          [ "$fail" = "0" ] && echo "PURGE SELF-TEST PASSED" || { echo "PURGE SELF-TEST FAILED"; exit 1; }

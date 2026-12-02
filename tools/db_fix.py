@@ -216,3 +216,39 @@ if MODE == 'status':
         nums = sorted(int((f.get('qn') or {}).get('integerValue') or 0) for f in titles.values() if (f.get('qn') or {}).get('integerValue'))
         print(f'status {proj}: titles {len(titles)} | vmirrors {len(vm)} | vkeys {len(vk)} | referenced ids {len(ids)} | القصص present: {q is not None}')
         print(f'status {proj}: numbered {nums}')
+
+# ---------- 8) posters: every stored poster must be an absolute url that actually answers ----------
+if MODE == 'poster':
+    for proj in (MAIN, ALT):
+        titles = all_docs(proj, 'titles')
+        fixed, bad, okc, empty = [], [], 0, 0
+        for tid, f in sorted(titles.items()):
+            p = (f.get('poster') or {}).get('stringValue', '') or ''
+            if not p:
+                empty += 1
+                continue
+            new = p
+            if not p.lower().startswith('http'):
+                new = ('https://image.tmdb.org/t/p' + p) if p.startswith('/') else ('https://' + p.lstrip('/'))
+            ok = False
+            try:
+                r = urllib.request.urlopen(urllib.request.Request(new, headers={'Range': 'bytes=0-1023', 'User-Agent': 'filmko-audit'}), timeout=20)
+                ct = (r.headers.get('content-type') or '').lower()
+                ok = r.status in (200, 206) and ct.startswith('image/')
+                r.close()
+            except Exception:
+                ok = False
+            if not ok:
+                bad.append((tid, new[:60]))
+            elif new != p:
+                if put(proj, 'titles', tid, {**f, 'poster': {'stringValue': new}}):
+                    fixed.append((tid, new[:60]))
+                else:
+                    bad.append((tid, 'write failed'))
+            else:
+                okc += 1
+        print(f'poster {proj}: titles {len(titles)} | already absolute and loading {okc} | repaired {len(fixed)} | no poster {empty} | still bad {len(bad)}')
+        for x in fixed:
+            print('   repaired', x)
+        for x in bad:
+            print('   bad', x)

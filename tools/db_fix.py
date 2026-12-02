@@ -252,3 +252,12 @@ if MODE == 'poster':
             print('   repaired', x)
         for x in bad:
             print('   bad', x)
+
+# ---------- 9) watch: follow the live task queue step by step ----------
+if MODE == 'watch':
+    for coll in ('prepjobs', 'pqueue', 'pjstatus'):
+        docs = all_docs(MAIN, coll)
+        print(f'watch {coll}: {len(docs)} document(s)')
+        for did, f in list(docs.items())[-6:]:
+            flat = {k: (v.get('stringValue') or v.get('integerValue') or v.get('booleanValue') or '...') for k, v in f.items() if k in ('state', 'stage', 'name', 'title', 'note', 'reasonAr', 'type', 'jobId', 'item', 'card', 'queuedAt', 'at')}
+            print('   ', did, json.dumps(flat, ensure_ascii=False)[:300])

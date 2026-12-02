@@ -365,6 +365,21 @@ jobs:
           echo "T_CONVERT_DONE $(date -u +%H:%M:%S)"
           pjstatus fetch running encrypt_upload "التحويل خلص، جاري التشفير والرفع"
           ls work/*.mp4 >/dev/null 2>&1 || { pjstatus fetch failed encode_failed "حصلت مشكلة أثناء تجهيز جودات الفيديو"; echo "no output produced"; exit 1; }
+          # ---- output integrity before sealing: a merge join is exactly where a cut would show up, so every
+          # quality gets a packet-level scan against the source duration, and the smallest quality is decoded end
+          # to end (a real playthrough of the picture, not just a successful upload).
+          for q in $QS; do
+            out="work/$VID-$q.mp4"
+            [ -s "$out" ] || continue
+            qd="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out" 2>/dev/null | head -n1 | cut -d. -f1)"
+            qe="$(ffmpeg -nostdin -v error -i "$out" -map 0 -c copy -f null - 2>&1 | grep -c . || true)"
+            echo "T_CHECK_PKT $q dur=${qd:-0} src=${SRC_DUR:-0} errs=${qe:-0}"
+          done
+          SMQ="$(printf '%s' "$SMALL" | awk '{print $1}')"
+          if [ -n "${SMQ:-}" ] && [ -s "work/$VID-$SMQ.mp4" ]; then
+            DE="$(ffmpeg -nostdin -v error -i "work/$VID-$SMQ.mp4" -f null - 2>&1 | grep -c . || true)"
+            echo "T_CHECK_DECODE $SMQ errs=${DE:-0}"
+          fi
           if [ -f "$GITHUB_WORKSPACE/flk-pub.pem" ]; then
             # التشفير مفعّل: نشفّر ونرفع المرايا هنا قبل إنشاء الإصدار، فالنسخة العادية عمرها ما بتتنشر على GitHub
             ID="$VID"

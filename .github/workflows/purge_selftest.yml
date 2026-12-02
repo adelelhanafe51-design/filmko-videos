@@ -30,6 +30,11 @@ jobs:
           echo "test id: $ID"
           head -c 2048 /dev/urandom > /tmp/selftest.bin
           . tools/ext_lib.sh
+          # EXT_TARGETS may hold real newlines or literal \n separators; normalise before parsing.
+          targets="$(ext_targets_effective | sed 's/\\n/\n/g')"
+          echo "target lines: $(printf '%s' "$targets" | grep -c . || true)"
+          echo "providers present: $(printf '%s' "$targets" | cut -d'|' -f1 | grep -v '^$' | tr '\n' ' ')"
+          echo "EXT_EXTRA providers: $(printf '%s' "${EXT_EXTRA:-}" | sed 's/\\n/\n/g' | cut -d'|' -f1 | grep -v '^$' | tr '\n' ' ')"
           urls=""
           tried=""
           while IFS='|' read -r p n c b; do
@@ -46,8 +51,9 @@ jobs:
             else
               echo "   $p upload FAILED: $(tail -2 /tmp/up_$p.err | tr '\n' ' ')"
             fi
-          done <<< "$(ext_targets_effective)"
-          [ -n "$urls" ] || { echo "nothing uploaded, cannot test"; exit 1; }
+          done <<< "$targets"
+          echo "env names available: $(env | cut -d= -f1 | sort | tr '\n' ' ')"
+          [ -n "$urls" ] || { echo "no mediafire/cloudinary/pcloud target in EXT_TARGETS, so the delete path cannot be exercised from CI"; exit 1; }
 
           echo "== registering vmirrors/$ID"
           python3 - "$ID" $urls <<'PY'

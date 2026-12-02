@@ -173,5 +173,11 @@ jobs:
         run: |
           set -euo pipefail
           GL=$(echo "$EXT_TARGETS" | awk -F'|' '$1=="gitlab"{print $3; exit}')
-          EXTRA_URLS="https://github.com/${{ github.repository }}/releases/download/app-latest/filmko.apk" \
-          GL_TOKEN="$GL" node tools/release_verify.mjs --code "$CODE" --name "$VER" ${SHA:+--sha "$SHA"} ${SIZE:+--size "$SIZE"}
+          # This repo is private: its release download url 404s to anyone without a session,
+          # and the auth header is dropped when the download redirects to objects.githubusercontent.com.
+          # So check its asset through the api, and let the public mirror be the url that is fetched.
+          asz=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/releases/tags/app-latest" \
+            | python3 -c "import json,sys;d=json.load(sys.stdin);print(next((a['size'] for a in d.get('assets',[]) if a['name']=='filmko.apk'),''))")
+          echo "private repo app-latest asset size: $asz"
+          [ "$asz" = "$SIZE" ] || { echo "RELEASE VERIFY FAILED: private repo app-latest asset size $asz != $SIZE"; exit 1; }
+          EXTRA_URLS="" GL_TOKEN="$GL" node tools/release_verify.mjs --code "$CODE" --name "$VER" ${SHA:+--sha "$SHA"} ${SIZE:+--size "$SIZE"}

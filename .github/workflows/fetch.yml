@@ -325,6 +325,15 @@ jobs:
                   : > "work/segs/list-$q.txt"
                   for ((si=0; si<NSEG; si++)); do [ -s "work/segs/seg-$q-$si.mp4" ] && echo "file 'seg-$q-$si.mp4'" >> "work/segs/list-$q.txt" || return 1; done
                   ffmpeg -nostdin -loglevel error -y -f concat -safe 0 -i "work/segs/list-$q.txt" -c copy -movflags +faststart "work/$VID-$q.mp4" || return 1
+                  # a merged quality can exceed GitHub's 2 GB per-asset limit (superfast at 720 does on a long film),
+                  # so fit it here instead of throwing the whole segment path away.
+                  local SZ; SZ="$(stat -c %s "work/$VID-$q.mp4" 2>/dev/null || echo 0)"
+                  if [ "${SZ:-0}" -gt 2000000000 ] && [ "${SRC_DUR:-0}" -gt 0 ]; then
+                    local BR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000
+                    echo "T_FIT $q bytes=$SZ re-encoding at ${BR}bps to fit the 2GB limit"
+                    ffmpeg -nostdin -loglevel error -y -i "work/$VID-$q.mp4" -c:v libx264 -preset "$PX" -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.fit.mp4" \
+                      && mv "work/$VID-$q.fit.mp4" "work/$VID-$q.mp4"
+                  fi
                   fast_ok "work/$VID-$q.mp4" && [ "$(stat -c %s "work/$VID-$q.mp4")" -le 2147483648 ] || { echo "merged $q failed checks"; return 1; }
                 }
                 mpids=(); for q in $SEGQ; do mq "$q" & mpids+=($!); done
@@ -332,7 +341,8 @@ jobs:
               fi
               rm -rf work/segs
               for _rp in "$GITHUB_REPOSITORY" "$REPO_B"; do
-                gh release delete "$TAGP" -R "$_rp" --cleanup-tag -y >/dev/null 2>&1 || true
+                _tk="${GH_TOKEN:-}"; [ "$_rp" = "$GITHUB_REPOSITORY" ] || _tk="$(stok "$_rp")"
+                GH_TOKEN="$_tk" gh release delete "$TAGP" -R "$_rp" --cleanup-tag -y >/dev/null 2>&1 || true
               done
               if [ "$segok" != 1 ]; then echo "segment path failed, falling back to the single-runner path"; for q in $SEGQ; do rm -f "work/$VID-$q.mp4"; done; else echo "segment path ok: $SEGQ"; SEGDONE=1; fi
             fi

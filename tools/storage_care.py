@@ -33,19 +33,6 @@ def fsget(url, t):
 def provider(u):
     h = urllib.parse.urlparse(u).netloc
     if u.startswith("kd://"): return "kdrive"
-    if u.startswith("kd://"):
-        t = targets(DISABLED).get("kdrive")
-        if not t:
-            return u
-        try:
-            parts = u[5:].split("/")
-            req = urllib.request.Request(
-                "https://api.infomaniak.com/2/drive/" + parts[0] + "/files/" + parts[1] + "/download",
-                headers={"Authorization": "Bearer " + t[1]})
-            r = urllib.request.urlopen(req, timeout=30)
-            return r.geturl()
-        except Exception:
-            return u
     if u.startswith("tg://"): return "telegram"
     if u.startswith("mf://"): return "mediafire"
     if "pcloud" in h: return "pcloud"
@@ -54,9 +41,28 @@ def provider(u):
     if "cloudinary" in h: return "cloudinary"
     return "gitlab" if "gitlab" in h else "pixeldrain" if "pixeldrain" in h else "hf" if "huggingface" in h else "other"
 
+def kd_headers(u):
+    """kDrive copies are refs, not urls: the api download endpoint needs the bearer token, and
+    without it urlopen chokes on the kd:// scheme - which is why every kdrive copy used to read as
+    dead and the weekly run would re-upload a duplicate of every file."""
+    if not u.startswith("kd://"):
+        return {}
+    t = targets(DISABLED).get("kdrive")
+    return {"Authorization": "Bearer " + t[1]} if t else {}
+
 def resolve(u):
     """Resolve indirect provider URLs to a direct-download URL before probing.
-    mediafire file pages -> API normal_download link. tg://file_id -> bot-api file url."""
+    kd://drive/file -> the api download endpoint. mediafire file pages -> API normal_download link.
+    tg://file_id -> bot-api file url."""
+    if u.startswith("kd://"):
+        t = targets(DISABLED).get("kdrive")
+        if not t:
+            return u
+        try:
+            d, f = u[5:].split("/")[:2]
+            return "https://api.infomaniak.com/2/drive/" + d + "/files/" + f + "/download"
+        except Exception:
+            return u
     if u.startswith("tg://"):
         t = targets(DISABLED).get("telegram")
         if not t:
@@ -93,9 +99,10 @@ def resolve(u):
     return u
 def probe(u):
     """-> (alive, size). Ranged GET of 1 KB (counts as a download for Pixeldrain's expiry timer)."""
+    hdrs = kd_headers(u)
     u = resolve(u)
     try:
-        r = urllib.request.Request(u, headers={"Range": "bytes=0-1023", "User-Agent": "filmko-care"})
+        r = urllib.request.Request(u, headers={"Range": "bytes=0-1023", "User-Agent": "filmko-care", **hdrs})
         with urllib.request.urlopen(r, timeout=60) as x:
             x.read(1024)
             cr = x.headers.get("Content-Range", "")
@@ -104,9 +111,10 @@ def probe(u):
     except Exception:
         return False, 0
 def sha_of(u, path):
+    hdrs = kd_headers(u)
     u = resolve(u)
     h = hashlib.sha256(); n = 0
-    r = urllib.request.Request(u, headers={"User-Agent": "filmko-care"})
+    r = urllib.request.Request(u, headers={"User-Agent": "filmko-care", **hdrs})
     with urllib.request.urlopen(r, timeout=900) as x, open(path, "wb") as f:
         while True:
             b = x.read(1 << 20)
@@ -193,7 +201,7 @@ def main():
             if drop and not DRY:
                 outurls = [u for u in outurls if u not in drop]; changed = True
                 print(vid, fname, "dropped dead small-provider copies:", sorted({provider(u) for u in drop}))
-            if good and lacking and not DRY:
+            if good and lacking and not DRY and not NO_REPAIR:
                 tmp = f"/tmp/care_{vid}_{fname}.flk"
                 try:
                     src_hash, n = sha_of(good[0], tmp)

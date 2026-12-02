@@ -10,7 +10,10 @@ ID="${ID:?video id required}"          # e.g. mwznov84f5z
 REPO="${REPO:?owner/repo required}"    # filmko-videos repo
 TAG="v-$ID"
 MIN_COPIES="${MIN_COPIES:-2}"
-# EXT_TARGETS: one per line: provider|name|credential|base (gitlab|pixeldrain|hf)
+# EXT_TARGETS: one per line: provider|name|credential|base
+#   (gitlab|pixeldrain|hf|telegram|pcloud|kdrive|cloudinary|mediafire; for telegram the credential
+#    is the bot token and the base is the chat id, and the ref it returns is tg://<chat>/<fid>, or
+#    tg://<chat>/m:<manifest fid> for a file that had to be split into parts)
 # FIREBASE_SA: service account JSON (main project). FIREBASE_PROJECT overrides project id.
 # DRY_RUN=1: do everything except Firestore writes and GitHub deletion.
 
@@ -48,7 +51,9 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
   local tprov="$1" tname="$2" tcred="$3" tbase="$4" ok=1 i f got
   echo "== target $tname ($tprov) =="
   mkdir -p "res/$tname.u"
-  if [ "$tprov" = hf ]; then
+  # serial uploads: hf commits one file at a time, and telegram allows 20 documents a minute per bot
+  # and chat, so parallel sendDocument calls would only bounce off a 429
+  if [ "$tprov" = hf ] || [ "$tprov" = telegram ]; then
     for i in "${!flks[@]}"; do
       upload_one "$tprov" "$tcred" "$tbase" "${flks[$i]}" > "res/$tname.u/$i" || { echo "  upload failed: ${flks[$i]}"; ok=0; break; }
     done
@@ -61,7 +66,15 @@ run_target() { # provider name cred base -> writes res/<name>.ok + res/<name>.ur
     for pid in "${pids[@]}"; do wait "$pid" || ok=0; done
     [ "$ok" = 1 ] || echo "  upload failed on $tname"
   fi
-  if [ "$ok" = 1 ]; then
+  if [ "$ok" = 1 ] && [ "$tprov" = telegram ]; then
+    # a telegram ref is not a URL, so the bytes are read back through the bot API and hashed. Serial,
+    # so a long video never holds several copies of itself on the runner's disk at once.
+    for i in "${!flks[@]}"; do
+      u="$(cat "res/$tname.u/$i")"
+      verify_one telegram "$tcred" "$tbase" "$u" "${sha[${flks[$i]}]}" || { echo "  telegram verify failed: $u"; ok=0; break; }
+    done
+    if [ "$ok" = 1 ]; then echo "  telegram read-back verified (${#flks[@]} files, hashes match)"; fi
+  elif [ "$ok" = 1 ]; then
     local vp=()
     for i in "${!flks[@]}"; do
       ( u="$(cat "res/$tname.u/$i")"

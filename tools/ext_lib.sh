@@ -41,6 +41,81 @@ PYX
   case " $_DISABLED_CACHE " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
 
+# ---- telegram: one bot+chat is allowed 20 documents a minute, and a 429 names its own wait ----
+# Every upload goes through tg_doc so a publish of a long video neither trips the limit nor hammers
+# Telegram when it does. Reads (getFile + download) are not rate limited the same way.
+_TG_WIN_T0=0
+_TG_WIN_N=0
+tg_doc() { # bot_token chat_id file name -> file_id on stdout
+  local tok="$1" chat="$2" f="$3" name="$4" now resp ok ra try
+  for try in 1 2 3 4 5; do
+    now="$(date +%s)"
+    if [ "$_TG_WIN_T0" = 0 ] || [ $((now - _TG_WIN_T0)) -ge 60 ]; then _TG_WIN_T0="$now"; _TG_WIN_N=0; fi
+    if [ "$_TG_WIN_N" -ge 18 ]; then
+      sleep $(( 61 - (now - _TG_WIN_T0) )); _TG_WIN_T0="$(date +%s)"; _TG_WIN_N=0
+    fi
+    _TG_WIN_N=$((_TG_WIN_N + 1))
+    resp="$(curl -sS --max-time 1800 -F "chat_id=$chat" -F "document=@$f;filename=$name" \
+      "https://api.telegram.org/bot$tok/sendDocument" 2>/dev/null)" || resp=""
+    ok="$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null)"
+    if [ "$ok" = true ]; then printf '%s\n' "$(printf '%s' "$resp" | jq -r '.result.document.file_id')"; return 0; fi
+    ra="$(printf '%s' "$resp" | jq -r '.parameters.retry_after // 0' 2>/dev/null)"
+    case "$ra" in ''|null|0) ra=5 ;; esac
+    [ "$ra" -gt 120 ] 2>/dev/null && ra=120
+    sleep "$ra"
+  done
+  echo "telegram: sendDocument failed: $(printf '%s' "$resp" | head -c 200 | tr -d '\r\n')" >&2
+  return 1
+}
+
+tg_get() { # bot_token file_id dest -> downloads through the bot API (a bot can only read its own files)
+  local tok="$1" fid="$2" dest="$3" j path
+  j="$(curl -sS --max-time 120 "https://api.telegram.org/bot$tok/getFile?file_id=$(printf '%s' "$fid" | jq -sRr @uri)" 2>/dev/null)" || return 1
+  [ "$(printf '%s' "$j" | jq -r '.ok // false')" = true ] \
+    || { echo "telegram: getFile refused: $(printf '%s' "$j" | head -c 160 | tr -d '\r\n')" >&2; return 1; }
+  path="$(printf '%s' "$j" | jq -r '.result.file_path')"
+  curl -sS -f --max-time 1800 -o "$dest" "https://api.telegram.org/file/bot$tok/$path"
+}
+
+# verify_one <provider> <cred> <base> <ref> <expected sha256> -> 0 when the bytes behind the ref hash
+# to expected. HTTP providers are verified by publish_ext.sh with a plain GET; a telegram ref has no
+# URL at all, so its bytes are read back through the bot API and hashed here - manifest first, then
+# every part in order, exactly the way the app assembles it.
+verify_one() {
+  local prov="$1" cred="$2" base="$3" ref="$4" want="$5" tail tmpd man cnt i fid psize psha h n
+  case "$prov" in
+    telegram)
+      tail="${ref##*/}"
+      tmpd="$(mktemp -d)" || return 1
+      if [ "${tail#m:}" != "$tail" ]; then
+        man="$tmpd/manifest.json"
+        tg_get "$cred" "${tail#m:}" "$man" || { rm -rf "$tmpd"; echo "  telegram: manifest unreadable" >&2; return 1; }
+        cnt="$(jq -r '.parts | length' "$man" 2>/dev/null)"
+        [ "${cnt:-0}" -ge 1 ] 2>/dev/null || { rm -rf "$tmpd"; echo "  telegram: manifest has no parts" >&2; return 1; }
+        for i in $(seq 0 $((cnt - 1))); do
+          fid="$(jq -r ".parts[$i].file_id" "$man")"
+          psize="$(jq -r ".parts[$i].size" "$man")"
+          psha="$(jq -r ".parts[$i].sha256 // empty" "$man")"
+          tg_get "$cred" "$fid" "$tmpd/p$i" || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) unreadable" >&2; return 1; }
+          n="$(stat -c%s "$tmpd/p$i")"
+          [ "$n" = "$psize" ] || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) is $n bytes, manifest says $psize" >&2; return 1; }
+          if [ -n "$psha" ]; then
+            h="$(sha256sum "$tmpd/p$i" | awk '{print $1}')"
+            [ "$h" = "$psha" ] || { rm -rf "$tmpd"; echo "  telegram: part $((i+1)) sha mismatch" >&2; return 1; }
+          fi
+        done
+        h="$( { for i in $(seq 0 $((cnt - 1))); do cat "$tmpd/p$i"; done; } | sha256sum | awk '{print $1}')"
+      else
+        tg_get "$cred" "$tail" "$tmpd/whole" || { rm -rf "$tmpd"; echo "  telegram: file unreadable" >&2; return 1; }
+        h="$(sha256sum "$tmpd/whole" | awk '{print $1}')"
+      fi
+      rm -rf "$tmpd"
+      [ "$h" = "$want" ] && return 0
+      echo "  telegram: read-back sha $h != expected $want" >&2; return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
 upload_one() { # provider cred base file -> prints public url
   local prov="$1" cred="$2" base="$3" f="$4" resp fid
   case "$prov" in
@@ -84,12 +159,38 @@ PY
       resp="$(curl -sf --retry 2 --retry-delay 3 -F "file=@$f" -F "public_id=$pub" -F "timestamp=$ts" -F "api_key=$ck" -F "signature=$sig" \
         "https://api.cloudinary.com/v1_1/$base/raw/upload")" || return 1
       printf '%s\n' "$(printf '%s' "$resp" | jq -r '.secure_url // empty')" ;;
-    telegram) # cred=bot_token base=chat_id ; tg://<file_id> ref, resolved to a direct bot-api file url at probe time
-      [ "$(stat -c%s "$f")" -le 52428800 ] || { echo "telegram part >50MB" >&2; return 1; }
-      resp="$(curl -sf --retry 2 --retry-delay 3 -F "chat_id=$base" -F "document=@$f" \
-        "https://api.telegram.org/bot$cred/sendDocument")" || return 1
-      fid="$(printf '%s' "$resp" | jq -r '.result.document.file_id // empty')"; [ -n "$fid" ] || return 1
-      printf '%s\n' "tg://$base/$fid" ;;
+    telegram) # cred=bot_token base=chat_id ; 18 MiB parts + a manifest -> tg://<chat>/m:<manifest fid>
+      # The bot API serves at most 20 MB per getFile, so a whole video can never be fetched back in one
+      # piece. Every part is uploaded as its own document and hashed, a manifest is uploaded last, and
+      # the ref points at the manifest; the worker and the app assemble the parts in order.
+      # A file that fits in one document gets a plain tg://<chat>/<fid> ref instead.
+      local sz tmpd part n=0 parts_json whole psha psz
+      sz="$(stat -c%s "$f")" || return 1
+      [ "$sz" -gt 0 ] || { echo "telegram: empty file" >&2; return 1; }
+      if [ "$sz" -le 18874368 ]; then
+        fid="$(tg_doc "$cred" "$base" "$f" "$(basename "$f")")" || { echo "telegram: upload failed" >&2; return 1; }
+        printf '%s\n' "tg://$base/$fid"
+        return 0
+      fi
+      tmpd="$(mktemp -d)" || return 1
+      split -b 18874368 -d -a 3 "$f" "$tmpd/p." || { rm -rf "$tmpd"; echo "telegram: split failed" >&2; return 1; }
+      parts_json=""
+      for part in "$tmpd"/p.*; do
+        n=$((n + 1))
+        fid="$(tg_doc "$cred" "$base" "$part" "$(basename "$f").p$(printf '%03d' $((n - 1)))")" \
+          || { rm -rf "$tmpd"; echo "telegram: part $n upload failed" >&2; return 1; }
+        psha="$(sha256sum "$part" | awk '{print $1}')"
+        psz="$(stat -c%s "$part")"
+        parts_json="${parts_json:+$parts_json,}{\"i\":$n,\"file_id\":\"$fid\",\"size\":$psz,\"sha256\":\"$psha\"}"
+      done
+      whole="$(sha256sum "$f" | awk '{print $1}')"
+      mf="$tmpd/$(basename "$f").tgmanifest.json"
+      printf '{"v":1,"name":"%s","size":%s,"part":18874368,"sha256":"%s","parts":[%s],"at":%s}' \
+        "$(basename "$f")" "$sz" "$whole" "$parts_json" "$(date +%s)000" > "$mf"
+      fid="$(tg_doc "$cred" "$base" "$mf" "$(basename "$f").tgmanifest.json")" \
+        || { rm -rf "$tmpd"; echo "telegram: manifest upload failed" >&2; return 1; }
+      rm -rf "$tmpd"
+      printf '%s\n' "tg://$base/m:$fid" ;;
     mediafire) # cred=email:app_id:api_key:password (password last, may contain colons) ; mf://<quickkey> ref, direct_download resolved at probe time
       local mf_em mf_rest mf_aid mf_key mf_pw mf_sig mf_tok mf_ukey mf_i
       mf_em="${cred%%:*}"; mf_rest="${cred#*:}"

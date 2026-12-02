@@ -1,0 +1,51 @@
+name: tg-publish-proof
+# Proof run for the telegram target in tools/publish_ext.sh: real clip, real upload, real read-back
+# verification, then the normal registration and cleanup. Telegram is the only target here, so
+# MIN_COPIES=1 and the deletion gate rests on the read-back hash of the uploaded bytes.
+run-name: tg-publish-proof ${{ inputs.id }}
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: video id (from the v-<id> release, already encrypted)
+        required: true
+      doc_path:
+        description: Firestore doc path to patch (episode shape) - leaves the catalog alone
+        required: false
+      min_copies:
+        description: verified copies required before any deletion
+        default: "1"
+permissions:
+  contents: write
+concurrency:
+  group: tg-publish-proof-${{ inputs.id }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ID: ${{ inputs.id }}
+      DOC_PATH: ${{ inputs.doc_path }}
+      DRY_RUN: "0"
+      MIN_COPIES: ${{ inputs.min_copies }}
+      REPO: ${{ github.repository }}
+      EXT_TARGETS: telegram|tg0|${{ secrets.TG_BOT_TOKEN }}|${{ secrets.TG_CHAT_ID }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: publish to telegram, verify by reading the bytes back, register, then clean GitHub
+        shell: bash
+        run: bash tools/publish_ext.sh
+      - name: keep the vmirrors payload and the refs for the record
+        if: always()
+        run: |
+          echo "== work/res mirrors =="
+          cat work/mirrors_merged.json 2>/dev/null || true
+          echo
+          echo "== refs per file =="
+          for f in work/res/*.urls; do [ -f "$f" ] && { echo "-- $f"; cat "$f"; echo; }; done

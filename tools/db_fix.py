@@ -429,3 +429,22 @@ if MODE == 'pilot':
         pq = all_docs(proj, 'pqueue')
         print(f'pilot {proj}: pqueue ids {sorted(pq)}')
         print(f'pilot {proj}: item mx5eorsqsrh in pjstatus: {("mx5eorsqsrh" in st)} | in pqueue: {("mx5eorsqsrh" in pq)}')
+
+# ---------- 16) cfgdocs: which repo/token the app is pointed at (no secrets printed) ----------
+if MODE == 'cfgdocs':
+    for proj in (MAIN, ALT):
+        sec = all_docs(proj, 'secrets')
+        print(f'cfgdocs {proj}: secrets docs {sorted(sec)}')
+        for d, f in sorted(sec.items()):
+            flat = {}
+            for k, v in f.items():
+                for t in ('stringValue', 'integerValue', 'booleanValue'):
+                    if t in v:
+                        val = v[t]
+                        if k in ('k', '_c', 'key', 'token', 'pat'):
+                            flat[k] = f'<{len(str(val))} chars>'
+                        else:
+                            flat[k] = val
+            print('   ', d, json.dumps(flat, ensure_ascii=False)[:300])
+        hub = all_docs(proj, 'hub')
+        print(f'cfgdocs {proj}: hub docs {sorted(hub)}')

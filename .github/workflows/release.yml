@@ -86,13 +86,13 @@ jobs:
             case "$prov" in
               hf)
                 python3 - "$cred" "$base" <<'PY'
-import sys, os
-from huggingface_hub import HfApi
-cred, base = sys.argv[1], sys.argv[2]
-repo = base.replace("https://huggingface.co/datasets/", "").strip("/")
-HfApi(token=cred).upload_file(path_or_fileobj="filmko.apk", path_in_repo="filmko.apk", repo_id=repo, repo_type="dataset", commit_message="filmko.apk " + os.environ.get("VER", ""))
-print("hf uploaded", repo)
-PY
+          import sys, os
+          from huggingface_hub import HfApi
+          cred, base = sys.argv[1], sys.argv[2]
+          repo = base.replace("https://huggingface.co/datasets/", "").strip("/")
+          HfApi(token=cred).upload_file(path_or_fileobj="filmko.apk", path_in_repo="filmko.apk", repo_id=repo, repo_type="dataset", commit_message="filmko.apk " + os.environ.get("VER", ""))
+          print("hf uploaded", repo)
+          PY
                 ;;
               gitlab)
                 pid=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1].replace('https://gitlab.com/','').strip('/'),safe=''))" "$base")
@@ -110,34 +110,34 @@ PY
         run: |
           set -euo pipefail
           python3 - <<'PY'
-import json, os, time, urllib.request, urllib.parse
-import jwt
-sa = json.loads(os.environ['FIREBASE_SA']); now = int(time.time())
-claim = {'iss': sa['client_email'], 'scope': 'https://www.googleapis.com/auth/datastore',
-         'aud': 'https://oauth2.googleapis.com/token', 'iat': now, 'exp': now + 3600}
-body = urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          import json, os, time, urllib.request, urllib.parse
+          import jwt
+          sa = json.loads(os.environ['FIREBASE_SA']); now = int(time.time())
+          claim = {'iss': sa['client_email'], 'scope': 'https://www.googleapis.com/auth/datastore',
+                   'aud': 'https://oauth2.googleapis.com/token', 'iat': now, 'exp': now + 3600}
+          body = urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
                                'assertion': jwt.encode(claim, sa['private_key'], algorithm='RS256')}).encode()
-tok = json.load(urllib.request.urlopen(urllib.request.Request('https://oauth2.googleapis.com/token', data=body), timeout=30))['access_token']
-U = "https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents/config/app" % sa['project_id']
-H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
-cur = json.load(urllib.request.urlopen(urllib.request.Request(U, headers=H), timeout=30))
-keep = {k: list(v.values())[0] for k, v in (cur.get('fields') or {}).items()}
-new = {
-    'latestCode': {'integerValue': os.environ['CODE']},
-    'latestName': {'stringValue': os.environ['VER']},
-    'minCode': {'integerValue': os.environ['CODE']},
-    'apkSize': {'integerValue': os.environ['SIZE']},
-    'apkSha256': {'stringValue': os.environ['SHA']},
-    'certSha256': {'stringValue': os.environ['PIN']},
-}
-if os.environ.get('NOTES'): new['notesAr'] = {'stringValue': os.environ['NOTES']}
-if os.environ.get('NOTES_INT'): new['notesInternal'] = {'stringValue': os.environ['NOTES_INT']}
-print('BEFORE', {k: keep.get(k) for k in new})
-b = json.dumps({'fields': new}).encode()
-mask = '&'.join('updateMask.fieldPaths=' + k for k in new)
-res = json.load(urllib.request.urlopen(urllib.request.Request(U + '?' + mask, data=b, headers=H, method='PATCH'), timeout=30))
-print('AFTER ', {k: list(v.values())[0] for k, v in res['fields'].items() if k in new})
-PY
+          tok = json.load(urllib.request.urlopen(urllib.request.Request('https://oauth2.googleapis.com/token', data=body), timeout=30))['access_token']
+          U = "https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents/config/app" % sa['project_id']
+          H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
+          cur = json.load(urllib.request.urlopen(urllib.request.Request(U, headers=H), timeout=30))
+          keep = {k: list(v.values())[0] for k, v in (cur.get('fields') or {}).items()}
+          new = {
+              'latestCode': {'integerValue': os.environ['CODE']},
+              'latestName': {'stringValue': os.environ['VER']},
+              'minCode': {'integerValue': os.environ['CODE']},
+              'apkSize': {'integerValue': os.environ['SIZE']},
+              'apkSha256': {'stringValue': os.environ['SHA']},
+              'certSha256': {'stringValue': os.environ['PIN']},
+          }
+          if os.environ.get('NOTES'): new['notesAr'] = {'stringValue': os.environ['NOTES']}
+          if os.environ.get('NOTES_INT'): new['notesInternal'] = {'stringValue': os.environ['NOTES_INT']}
+          print('BEFORE', {k: keep.get(k) for k in new})
+          b = json.dumps({'fields': new}).encode()
+          mask = '&'.join('updateMask.fieldPaths=' + k for k in new)
+          res = json.load(urllib.request.urlopen(urllib.request.Request(U + '?' + mask, data=b, headers=H, method='PATCH'), timeout=30))
+          print('AFTER ', {k: list(v.values())[0] for k, v in res['fields'].items() if k in new})
+          PY
       - name: verify every surface (fails loudly)
         run: |
           set -euo pipefail

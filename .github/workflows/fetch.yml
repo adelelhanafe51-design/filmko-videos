@@ -230,7 +230,9 @@ jobs:
           ;; esac
           # ---- segment-parallel: the film is cut into time slices, each encoded on its own runner (encode_seg.yml) ----
           if [ "$USE_SEG" = 1 ]; then
-            SEGQ=""; for q in $QS; do case "$q" in 144|240|360|480|720) SEGQ="$SEGQ $q" ;; 1080) [ "$FIT1080" = 1 ] && SEGQ="$SEGQ 1080" ;; esac; done
+            # 1080 never goes to the slices: the fetch runner already makes it by remux (or re-encodes it in the
+            # fallback below). Slices encoding 1080 spent ~40% of their encode time on a file the merge then overwrote.
+            SEGQ=""; for q in $QS; do case "$q" in 144|240|360|480|720) SEGQ="$SEGQ $q" ;; esac; done
             SEGQ="${SEGQ# }"
             if [ -n "$SEGQ" ]; then
               NSEG=$(( (SRC_DUR + 239) / 240 ))
@@ -264,7 +266,8 @@ jobs:
                     printf '%s\n' "$assets" | grep -qx "done-$si.txt" && continue
                     a="${SAT[$si]:-0}"; [ "$a" -ge 2 ] && continue
                     st="$(gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 60 --json displayTitle,status -q "[.[]|select(.displayTitle|test(\"encode-seg $VID $si\\$\"))]|(.[0]//{})|(.status//\"\")" 2>/dev/null || echo "")"
-                    case "$st" in queued*|in_progress*|waiting*|pending*|requested*) continue ;; esac
+                    # an empty status means the gh lookup failed, not that the slice died: never re-dispatch on unknown
+                    case "$st" in ""|unknown*|queued*|in_progress*|waiting*|pending*|requested*) continue ;; esac
                     if [ $(( $(date +%s) - lastchg )) -lt 240 ]; then continue; fi
                     sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
                     sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")

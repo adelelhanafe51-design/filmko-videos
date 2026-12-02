@@ -1,0 +1,38 @@
+name: tg-stream-copy
+# Fill the streaming card: re-upload a published video's telegram parts from the storage channel to the
+# stream channel (-1006095424937), verify by reading them back, and append the new refs to the same
+# vmirrors arrays. Reads nothing from GitHub.
+on:
+  push:
+    branches: [tg-publish]
+    paths:
+      - '.github/workflows/tg_stream_copy.yml'
+  workflow_dispatch:
+    inputs:
+      id:
+        description: video id
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: tg-stream-copy
+  cancel-in-progress: false
+jobs:
+  copy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      ID: ${{ github.event.inputs.id || 'tstwings1927' }}
+      SRC_CHAT: "-1005966164112"
+      DST_CHAT: "-1006095424937"
+      TG_TOKENS: '["${{ secrets.TG_BOT_TOKEN }}","${{ secrets.TG_BOT_TOKEN_2 }}"]'
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      DRY_RUN: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet pyjwt
+      - name: copy parts to the stream channel, verify, register
+        run: python3 tools/tg_copy.py

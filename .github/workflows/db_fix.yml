@@ -31,6 +31,10 @@ on:
         description: "1 = published true, anything else false (tpub)"
         type: string
         default: ""
+      provset:
+        description: "prov mode: name=bool pairs, e.g. mediafire=false"
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -45,6 +49,7 @@ jobs:
       TMDBID: ${{ inputs.tmdbid }}
       TMDBNAME: ${{ inputs.tmdbname }}
       PUBVAL: ${{ inputs.pubval }}
+      PROV_SET: ${{ inputs.provset }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5

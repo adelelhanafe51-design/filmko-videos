@@ -29,7 +29,7 @@ jobs:
       REPO: ${{ github.repository }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
       EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
-      EXT_DROP: gitlab
+      EXT_DROP: gitlab,mediafire
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

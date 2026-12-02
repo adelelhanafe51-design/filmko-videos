@@ -44,7 +44,7 @@ jobs:
       EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
       # gitlab answers 401 to a client with no token: it was the app's first source for every quality,
       # so every play paid a failed request before falling through. Retired without rewriting the secret.
-      EXT_DROP: gitlab
+      EXT_DROP: gitlab,mediafire
       # telegram is not in the EXT_TARGETS secret: the two bots and the chat are appended here
       EXT_EXTRA: telegram|telegram|${{ secrets.TG_BOT_TOKEN }},${{ secrets.TG_BOT_TOKEN_2 }}|${{ secrets.TG_CHAT_ID }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}

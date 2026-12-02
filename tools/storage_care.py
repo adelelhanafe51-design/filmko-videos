@@ -185,8 +185,8 @@ def main():
             if DROP:
                 keep = [u for u in urls if provider(u) != DROP]
                 if len(keep) != len(urls):
-                    if not keep:
-                        print(vid, fname, "REFUSED: dropping", DROP, "would empty this field - left untouched")
+                    if len(keep) < 2:
+                        print(vid, fname, "REFUSED: dropping", DROP, "would leave", len(keep), "copy(ies) - needs at least 2, left untouched")
                         report["drop_refused"] = report.get("drop_refused", 0) + 1
                     else:
                         n = len(urls) - len(keep)

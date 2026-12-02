@@ -619,11 +619,67 @@ if MODE == 'vm':
                     u = item.get('stringValue') or ''
                     if u: print('    ', k, prov(u), u)
 
+# ---------- 26) mfdrop: retire mediafire - strip mf:// refs from vmirrors, never below two other copies ----------
+if MODE == 'mfdrop':
+    from collections import Counter
+    real = os.environ.get('PURGE') == '1'
+    def prov(u):
+        if u.startswith("kd://") or "infomaniak" in u: return "kdrive"
+        if u.startswith("tg://") or "telegram" in u: return "telegram"
+        if u.startswith("mf://") or "mediafire" in u: return "mediafire"
+        if "cloudinary" in u: return "cloudinary"
+        if "pcloud" in u: return "pcloud"
+        if "gitlab" in u: return "gitlab"
+        if "pixeldrain" in u: return "pixeldrain"
+        if "huggingface" in u: return "huggingface"
+        return "unknown"
+    def census(p):
+        c = Counter()
+        for did, f in all_docs(p, 'vmirrors').items():
+            for k, v in f.items():
+                for item in (v.get('arrayValue') or {}).get('values', []):
+                    u = item.get('stringValue') or ''
+                    if u: c[prov(u)] += 1
+        return dict(c)
+    for proj in (MAIN, ALT):
+        before = census(proj)
+        print(proj, 'BEFORE', json.dumps(before, sort_keys=True))
+        removed = kept = refused = 0
+        for did, f in sorted(all_docs(proj, 'vmirrors').items()):
+            for k, v in f.items():
+                vals = [x.get('stringValue', '') for x in (v.get('arrayValue') or {}).get('values', [])]
+                mf = [u for u in vals if u and prov(u) == 'mediafire']
+                if not mf: continue
+                keep = [u for u in vals if u not in mf]
+                if len(keep) < 2:
+                    refused += 1
+                    print('   REFUSED', did, k, '- dropping would leave', len(keep), 'other copy(ies), needs at least 2')
+                    continue
+                if real:
+                    st, _ = call('PATCH', (B % proj) + f'/vmirrors/{urllib.parse.quote(did)}?updateMask.fieldPaths={urllib.parse.quote(k)}',
+                                 {'fields': {k: {'arrayValue': {'values': [{'stringValue': u} for u in keep]}}}})
+                    print('   ', did, k, 'PATCH', st, '- removed', len(mf), 'ref(s), kept', len(keep), 'copies:', ', '.join(sorted({prov(u) for u in keep})))
+                    if st != 200: continue
+                else:
+                    print('   ', did, k, 'DRY - would remove', len(mf), 'ref(s), keep', len(keep), 'copies:', ', '.join(sorted({prov(u) for u in keep})))
+                removed += len(mf); kept += len(keep)
+        after = census(proj) if real else before
+        print(proj, 'AFTER', json.dumps(after, sort_keys=True), '| removed', removed, '| refusals', refused)
+        if real:
+            left = sorted(i for i, f in all_docs(proj, 'vmirrors').items()
+                          if any(prov(x.get('stringValue', '')) == 'mediafire'
+                                 for v in f.values() for x in (v.get('arrayValue') or {}).get('values', [])))
+            print(proj, 'mediafire refs left:', left or 'none')
+
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}
+    for pair in (os.environ.get('PROV_SET') or '').split(','):
+        if '=' in pair:
+            k, v = pair.split('=', 1)
+            want[k.strip()] = v.strip().lower() in ('1', 'true', 'yes', 'on')
     # snapshot of hub/provider_state taken at 04:00:51 EET before the first write, for keys that write dropped
-    SNAP = {'kdrive': True, 'mediafire': True, 'pcloud': False, 'gitlab': True, 'huggingface': True,
+    SNAP = {'kdrive': True, 'mediafire': False, 'pcloud': False, 'gitlab': True, 'huggingface': True,
             'cloudinary': True, 'telegram-stream': True, 'pixeldrain': True}
     bad = []
     for proj in (MAIN, ALT):

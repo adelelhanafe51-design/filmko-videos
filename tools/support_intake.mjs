@@ -338,10 +338,29 @@ if (!attached) {
       }
     } catch (e) { console.error('season posters skipped:', e.message); }
   }
+  // رقم قصير لكل عنوان جديد: لينك الشكل /<qn>.jpg — الـ QR بيتشفر عليه دايمًا، مش على كويري طويل
+  try {
+    const all = await fs.listDocs('titles', 500).catch(() => []);
+    const max = all.reduce((m, d) => Math.max(m, Number(d.fields?.qn?.integerValue || 0)), 0);
+    tFields.qn = iv(max + 1);
+    console.log('short link number qn =', max + 1);
+  } catch (e) { console.error('qn skipped:', e.message); }
   assertTitleComplete(tFields, titleId); // never write a doc the app cannot show
   await fs.patchDoc(`titles/${titleId}`, tFields);
   console.log(`title doc titles/${titleId} written (rd=${rdFull || 'none'})`);
-} else console.log(`attached to existing titles/${titleId}`);
+} else {
+  // عنوان قديم من غير رقم قصير: ياخد رقمه وقت أول نشر بعده، فمفيش لينك طويل تاني
+  try {
+    const cur = await fs.getDoc(`titles/${titleId}`).catch(() => null);
+    if (cur && !cur.fields?.qn?.integerValue) {
+      const all = await fs.listDocs('titles', 500).catch(() => []);
+      const max = all.reduce((m, d) => Math.max(m, Number(d.fields?.qn?.integerValue || 0)), 0);
+      await fs.patchDoc(`titles/${titleId}`, { qn: iv(max + 1) });
+      console.log(`attached title got short link number qn = ${max + 1}`);
+    }
+  } catch (e) { console.error('qn skipped:', e.message); }
+  console.log(`attached to existing titles/${titleId}`);
+}
 
 // episode numbering (series): explicit hints win; others continue after the last existing/previous episode
 let assigned = [];

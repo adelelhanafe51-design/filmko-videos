@@ -403,3 +403,24 @@ if MODE == 'support':
             print(f'support {proj}: config/app keys {sorted(a)}')
         else:
             print(f'support {proj}: config/app MISSING')
+
+# ---------- 15) pilot: the AutoPilot job list the app mirrors into hub/pjobs ----------
+if MODE == 'pilot':
+    for proj in (MAIN, ALT):
+        d = get_doc(proj, 'hub', 'pjobs')
+        if d is None:
+            print(f'pilot {proj}: hub/pjobs MISSING')
+            continue
+        js = (d.get('json') or {}).get('stringValue', '')
+        print(f'pilot {proj}: hub/pjobs json length {len(js)}')
+        try:
+            jobs = json.loads(js)
+        except Exception as e:
+            print('pilot: unreadable json', e)
+            continue
+        for j in (jobs if isinstance(jobs, list) else jobs.get('jobs', [])):
+            if 'dogs' not in json.dumps(j, ensure_ascii=False).lower():
+                continue
+            print('  JOB', json.dumps({k: j.get(k) for k in ('id', 'type', 'query', 'title', 'titleId', 'metaState', 'auto', 'note', 'existing', 'tmdbId')}, ensure_ascii=False)[:400])
+            for it in j.get('items', []) or []:
+                print('    ITEM', json.dumps(it, ensure_ascii=False)[:400])

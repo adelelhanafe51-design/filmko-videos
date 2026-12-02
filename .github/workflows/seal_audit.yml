@@ -24,24 +24,21 @@ jobs:
       - name: list sealed docs
         run: |
           node --input-type=module -e '
-          import { fsToken } from "./tools/fs.mjs";
+          import { fsToken, fsClient } from "./tools/fs.mjs";
           const { token, project } = await fsToken(process.env.FIREBASE_SA);
-          const base = `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents`;
-          const H = { Authorization: `Bearer ${token}` };
-          const get = async (u) => (await fetch(u, { headers: H })).json();
-          const root = await get(base);
-          const cols = (root.collections || []).map((c) => c.id);
-          console.log("root collections: " + cols.join(", "));
-          let sealed = 0, plainSecret = 0;
+          const fs = fsClient(token, project);
+          const cols = ["secrets", "vkeys", "vmirrors", "cfg", "config", "keys", "creds"];
+          let sealed = 0;
           for (const c of cols) {
-            let page = await get(`${base}/${c}?pageSize=300`);
-            const docs = page.documents || [];
+            let docs = [];
+            try { docs = await fs.listDocs(c, 300); } catch (e) { console.log(`  (${c}: ${e.message})`); continue; }
             for (const d of docs) {
+              const name = (d.name || "").split("/documents/")[1] || "?";
               const f = d.fields || {};
-              const name = d.name.split("/documents/")[1];
-              if (f._c) { sealed++; console.log(`SEALED  ${name}  plain: ${Object.keys(f).filter((k) => k !== "_c").join(",") || "-"}`); }
-              else if (c === "secrets") { plainSecret++; console.log(`PLAIN   ${name}  fields: ${Object.keys(f).join(",")}`); }
+              const plain = Object.keys(f).filter((k) => k !== "_c");
+              if (f._c) { sealed++; console.log(`SEALED  ${name}  other fields: ${plain.join(",") || "-"}`); }
+              else if (c === "secrets" || c === "creds" || c === "keys") console.log(`PLAIN   ${name}  fields: ${plain.join(",")}`);
             }
           }
-          console.log(`sealed docs: ${sealed} | plain docs under secrets/: ${plainSecret}`);
+          console.log(`total sealed docs: ${sealed}`);
           '

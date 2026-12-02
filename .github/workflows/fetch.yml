@@ -454,7 +454,9 @@ jobs:
             local f="$1" n urls=() mr mt cb ca cp
             n="$(basename "$f" .flk)"
             urls=()
-            if [ -n "${MIRROR_REPOS:-}" ]; then
+            # Mirror repos hold the APK and nothing else now: pushing sealed videos there filled the mirror and
+            # the URLs were thrown away at publish anyway. Off by default; set MIRROR_VIDEO=1 to turn it back on.
+            if [ "${MIRROR_VIDEO:-0}" = 1 ] && [ -n "${MIRROR_REPOS:-}" ]; then
               local mdir mpid=() mp
               mdir="$(mktemp -d)"
               while IFS='=' read -r mr mt; do

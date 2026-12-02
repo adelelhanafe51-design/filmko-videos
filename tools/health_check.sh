@@ -122,7 +122,7 @@ for pn in "${!prov_cred[@]}"; do
   case "$pn" in
     gitlab) host="gitlab.com"; kind="packages" ;;
     pixeldrain) host="pixeldrain.com"; kind="files" ;;
-    huggingface) host="huggingface.co"; kind="dataset" ;;
+    huggingface|hf) host="huggingface.co"; kind="dataset" ;;
     telegram) host="api.telegram.org"; kind="documents" ;;
     kdrive) host="infomaniak.com"; kind="files" ;;
     *) host="$pn"; kind="?" ;;

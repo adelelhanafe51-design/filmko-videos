@@ -19,7 +19,6 @@ new = {
     'certSha256': {'stringValue': PIN},
     'notesAr': {'stringValue': 'تحسين سلاسة التصفح: تمرير أنعم في المحادثات، وصفوف أقصر في الرئيسية بتحمّل أسرع، وسجل الأنشطة بيفتح أسرع.'},
     'notesInternal': {'stringValue': '2.8.19 / 103: Chat.kt مفاتيح ثابتة + contentType للقائمتين، Home.kt حد 14 عنصر لكل صف، StatsUi.kt مفتاح على عناصر النشاط.'},
-},
 }
 cur = json.load(urllib.request.urlopen(urllib.request.Request(U, headers=H), timeout=30))
 before = {k: list(v.values())[0] for k, v in (cur.get('fields') or {}).items() if k in new}

@@ -256,25 +256,30 @@ jobs:
               done
               segok=0
               if [ "$disp" -eq "$NSEG" ]; then
-                declare -A SAT=(); w0=$(date +%s); lastn=-1; lastchg=$(date +%s)
+                # Straggler policy: a slice that shows no new done-marker for STALL seconds is killed and
+                # re-dispatched exactly once. The clock starts at the first marker, because before that every slice
+                # is legitimately busy encoding and "no progress" means nothing.
+                declare -A SAT=(); w0=$(date +%s); lastn=-1; lastchg=$(date +%s); started=0
+                STALL=300
                 while [ $(( $(date +%s) - w0 )) -lt 3000 ]; do
                   assets="$(gh release view "$TAGP" --json assets -q '.assets[].name' 2>/dev/null || true)"
                   nd="$(printf '%s\n' "$assets" | grep -c '^done-[0-9]*\.txt$' || true)"
                   [ "${nd:-0}" -ge "$NSEG" ] && { segok=1; break; }
-                  if [ "${nd:-0}" != "$lastn" ]; then lastn="${nd:-0}"; lastchg=$(date +%s); fi
-                  for ((si=0; si<NSEG; si++)); do
-                    printf '%s\n' "$assets" | grep -qx "done-$si.txt" && continue
-                    a="${SAT[$si]:-0}"; [ "$a" -ge 2 ] && continue
-                    st="$(gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 60 --json displayTitle,status -q "[.[]|select(.displayTitle|test(\"encode-seg $VID $si\\$\"))]|(.[0]//{})|(.status//\"\")" 2>/dev/null || echo "")"
-                    # an empty status means the gh lookup failed, not that the slice died: never re-dispatch on unknown
-                    case "$st" in ""|unknown*|queued*|in_progress*|waiting*|pending*|requested*) continue ;; esac
-                    if [ $(( $(date +%s) - lastchg )) -lt 240 ]; then continue; fi
-                    sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
-                    sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
-                    if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
-                    [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
-                    if gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}"; then SAT[$si]=$((a+1)); echo "re-dispatched slice $si (attempt $((a+1)))"; lastchg=$(date +%s); fi
-                  done
+                  if [ "${nd:-0}" != "$lastn" ]; then lastn="${nd:-0}"; lastchg=$(date +%s); [ "${nd:-0}" -gt 0 ] && started=1; fi
+                  if [ "$started" = 1 ] && [ $(( $(date +%s) - lastchg )) -ge "$STALL" ]; then
+                    echo "no new slice marker for ${STALL}s: killing and re-dispatching once"
+                    for ((si=0; si<NSEG; si++)); do
+                      printf '%s\n' "$assets" | grep -qx "done-$si.txt" && continue
+                      [ "${SAT[$si]:-0}" -ge 1 ] && continue
+                      rid="$(gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 60 --json displayTitle,databaseId -q "[.[]|select(.displayTitle|test(\"encode-seg $VID $si\\$\"))]|(.[0]//{})|(.databaseId//\"\")" 2>/dev/null || echo "")"
+                      if [ -n "$rid" ]; then gh run cancel "$rid" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && echo "killed stalled slice $si (run $rid)" || true; fi
+                      sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
+                      sargs=(-f id="$VID" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
+                      if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
+                      [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
+                      if gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}"; then SAT[$si]=1; echo "re-dispatched slice $si (one retry only)"; lastchg=$(date +%s); fi
+                    done
+                  fi
                   sleep 20
                 done
               fi

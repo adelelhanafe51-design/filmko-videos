@@ -63,6 +63,9 @@ else echo "fs titles/${TITLE_ID:-$ID}: $(fsdel "titles/${TITLE_ID:-$ID}")"; fi
 
 # 3) github release + tag (main + mirrors)
 gh release delete "v-$ID" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 && echo "release v-$ID deleted ($REPO)" || echo "release v-$ID: none ($REPO)"
+# the temporary slice release is the big one (segments, up to ~2GB) and it outlives a plain purge
+gh release delete "part-$ID" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 && echo "release part-$ID deleted ($REPO)" || echo "release part-$ID: none ($REPO)"
+gh api -X DELETE "repos/$REPO/git/refs/tags/part-$ID" >/dev/null 2>&1 || true
 if [ -n "${MIRROR_REPOS:-}" ]; then
   while IFS='=' read -r mr mt; do
     [ -n "$mr" ] && [ -n "$mt" ] || continue

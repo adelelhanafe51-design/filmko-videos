@@ -25,3 +25,9 @@ jobs:
         env:
           FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
         run: python3 reconcile.py
+      - name: reap dead stages
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          PURGE: "1"
+          REAP_MIN: "90"
+        run: python3 tools/db_fix.py reap

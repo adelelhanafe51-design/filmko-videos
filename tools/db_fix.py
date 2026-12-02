@@ -448,3 +448,44 @@ if MODE == 'cfgdocs':
             print('   ', d, json.dumps(flat, ensure_ascii=False)[:300])
         hub = all_docs(proj, 'hub')
         print(f'cfgdocs {proj}: hub docs {sorted(hub)}')
+
+# ---------- 17) reap: a stage left "running" forever is a dead run, not a live one ----------
+if MODE == 'reap':
+    import datetime
+    TH = int(os.environ.get('REAP_MIN') or 90)
+    real = os.environ.get('PURGE') == '1'
+    for proj in (MAIN, ALT):
+        st = all_docs(proj, 'pjstatus')
+        stale = []
+        for d, f in st.items():
+            if (f.get('state') or {}).get('stringValue') != 'running':
+                continue
+            at = f.get('at') or {}
+            t = None
+            if at.get('integerValue'):
+                t = int(at['integerValue']) / 1000
+            elif at.get('timestampValue'):
+                try:
+                    t = datetime.datetime.strptime(at['timestampValue'][:19], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=datetime.timezone.utc).timestamp()
+                except Exception:
+                    t = None
+            age = (time.time() - t) / 60 if t else 10 ** 9
+            if age > TH:
+                stale.append((d, int(age), (f.get('stage') or {}).get('stringValue', '')))
+        print(f'reap {proj}: pjstatus {len(st)} | running stale over {TH}m: {len(stale)}')
+        for d, age, stage in stale:
+            print(f'   stale {d} stage {stage} age {age}m')
+        if real and stale:
+            n = 0
+            for d, age, stage in stale:
+                body = {'fields': {
+                    'state': {'stringValue': 'failed'},
+                    'reason': {'stringValue': 'stale_run'},
+                    'reasonAr': {'stringValue': f'المرحلة {stage} وقفت {age} دقيقة من غير ما تخلص — اتقفلت كفشل'},
+                }}
+                code, _ = call('PATCH', (B % proj) + f'/pjstatus/{urllib.parse.quote(d)}?updateMask.fieldPaths=state&updateMask.fieldPaths=reason&updateMask.fieldPaths=reasonAr', body)
+                if code == 200:
+                    n += 1
+            print(f'reap {proj}: flipped {n} of {len(stale)} stale rows to failed')
+        left = [d for d, f in all_docs(proj, 'pjstatus').items() if (f.get('state') or {}).get('stringValue') == 'running']
+        print(f'reap {proj}: still running after: {len(left)}')

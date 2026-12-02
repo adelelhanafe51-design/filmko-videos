@@ -63,7 +63,8 @@ if [ -n "$KDK" ] && [ -n "$KDB" ]; then
   # then scan the upload folder for orphans - an upload that died before the gate counted it is
   # still ciphertext sitting in the drive with no ref anywhere (that is how the two test uploads of
   # six files each survived their purge)
-  kdids="$(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue | select(startswith("kd://")) | split("/") | .[2]' 2>/dev/null | sort -u)"
+  # kd://<drive>/<file id> -> split("/") is ["kd:","",drive,file], so the file id is field 3
+  kdids="$(printf '%s' "$VM" | jq -r '.fields[]?.arrayValue.values[]?.stringValue | select(startswith("kd://")) | split("/") | .[3]' 2>/dev/null | sort -u)"
   kdscan="$(curl -sf --max-time 120 -H "Authorization: Bearer $KDK" "https://api.infomaniak.com/2/drive/$KDB/files/1/files?per_page=500" \
     | jq -r --arg id "$ID" '.data[]? | select((.name // "") | test("^(" + $id + "[-.]|hc_" + $id + ")")) | .id' 2>/dev/null)"
   for f in $(printf '%s\n%s\n' "$kdids" "$kdscan" | sort -u); do

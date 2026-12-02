@@ -55,9 +55,7 @@ jobs:
       TEST_MODE: ${{ inputs.test_mode }}
       PRESET: ${{ inputs.preset }}
       QUALS_OVR: ${{ inputs.quals }}
-      SLICE_TOKEN_A: ${{ secrets.SLICE_TOKEN_A }}
       SLICE_TOKEN_B: ${{ secrets.SLICE_TOKEN_B }}
-      REPO_A: mostafaahmed-gif/filmko-slices
       REPO_B: gggggggggggnf-cpu/filmko-slices
       VID: ${{ inputs.id }}
       JOB_ID: ${{ inputs.job_id }}
@@ -262,8 +260,10 @@ jobs:
               # slices are spread over the accounts we hold: every third slice on a public slice repo that has no
               # secrets of its own and uploads to its own release, the rest here. The extra tokens never leave this
               # repo's Actions secrets and are used only to dispatch into their own account.
-              srepo() { case $(( $1 % 3 )) in 1) [ -n "${SLICE_TOKEN_A:-}" ] && echo "$REPO_A" ;; 2) [ -n "${SLICE_TOKEN_B:-}" ] && echo "$REPO_B" ;; esac; }
-              stok() { [ "$1" = "$REPO_A" ] && printf '%s' "${SLICE_TOKEN_A:-}" || printf '%s' "${SLICE_TOKEN_B:-}"; }
+              # two accounts only: this one and the probe account. Never the mirror account, which holds the shipped
+              # releases; an account action-suspended for hammering Actions would take those with it.
+              srepo() { case $(( $1 % 2 )) in 1) [ -n "${SLICE_TOKEN_B:-}" ] && echo "$REPO_B" ;; esac; }
+              stok() { printf '%s' "${SLICE_TOKEN_B:-}"; }
               sdispatch() { # local slices must dispatch on this branch: the default branch may not have the test inputs yet
                 local si="$1"; shift; local rp tok; rp="$(srepo "$si")"
                 if [ -n "$rp" ]; then tok="$(stok "$rp")"; GH_TOKEN="$tok" gh workflow run encode_seg.yml -R "$rp" --ref main "$@"
@@ -286,7 +286,7 @@ jobs:
                 STALL=300
                 while [ $(( $(date +%s) - w0 )) -lt 3000 ]; do
                   assets=""
-                  for _rp in "$GITHUB_REPOSITORY" "$REPO_A" "$REPO_B"; do
+                  for _rp in "$GITHUB_REPOSITORY" "$REPO_B"; do
                     assets="$assets$(gh release view "$TAGP" -R "$_rp" --json assets -q '.assets[].name' 2>/dev/null || true)"$'\n'
                   done
                   nd="$(printf '%s\n' "$assets" | grep -c '^done-[0-9]*\.txt$' || true)"
@@ -314,7 +314,7 @@ jobs:
               if [ "$segok" = 1 ]; then
                 mkdir -p work/segs
                 _dl=0
-                for _rp in "$GITHUB_REPOSITORY" "$REPO_A" "$REPO_B"; do
+                for _rp in "$GITHUB_REPOSITORY" "$REPO_B"; do
                   gh release download "$TAGP" -R "$_rp" -p 'seg-*.mp4' -D work/segs --clobber >/dev/null 2>&1 && _dl=1 || true
                 done
                 [ "$_dl" = 1 ] && echo "T_SEG_COLLECTED $(date -u +%H:%M:%S)" || segok=0
@@ -331,7 +331,7 @@ jobs:
                 for pid in "${mpids[@]}"; do wait "$pid" || segok=0; done
               fi
               rm -rf work/segs
-              for _rp in "$GITHUB_REPOSITORY" "$REPO_A" "$REPO_B"; do
+              for _rp in "$GITHUB_REPOSITORY" "$REPO_B"; do
                 gh release delete "$TAGP" -R "$_rp" --cleanup-tag -y >/dev/null 2>&1 || true
               done
               if [ "$segok" != 1 ]; then echo "segment path failed, falling back to the single-runner path"; for q in $SEGQ; do rm -f "work/$VID-$q.mp4"; done; else echo "segment path ok: $SEGQ"; SEGDONE=1; fi

@@ -526,6 +526,16 @@ if MODE == 'tdoc':
             val = list(v.values())[0]
             print('   ', k, '=', json.dumps(val, ensure_ascii=False)[:160])
 
+# ---------- 22) tlist: id, name, published, field count for every title ----------
+if MODE == 'tlist':
+    for proj in (MAIN, ALT):
+        docs_ = all_docs(proj, 'titles')
+        print(proj, 'titles', len(docs_))
+        for did, f in sorted(docs_.items(), key=lambda kv: (kv[1].get('createdAt') or {}).get('integerValue') or ''):
+            nm = (f.get('name') or {}).get('stringValue', '')
+            pub = (f.get('published') or {}).get('booleanValue')
+            print('   ', did, '|', json.dumps(nm, ensure_ascii=False)[:60], '| published', pub, '| fields', len(f))
+
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}

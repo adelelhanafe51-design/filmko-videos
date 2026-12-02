@@ -4,9 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "all | copy | qn | altcfg | orphans"
+        description: "all | copy | qn | altcfg | orphans | flow | purgeorphan"
         type: string
         default: "all"
+      purge:
+        description: "1 = actually delete (purgeorphan only, empty = dry run)"
+        type: string
+        default: ""
+      tid:
+        description: "orphan title id (purgeorphan)"
+        type: string
+        default: ""
+      job:
+        description: "pipeline job id (purgeorphan)"
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -15,6 +27,9 @@ jobs:
     timeout-minutes: 20
     env:
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      PURGE: ${{ inputs.purge }}
+      TID: ${{ inputs.tid }}
+      JOB: ${{ inputs.job }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5

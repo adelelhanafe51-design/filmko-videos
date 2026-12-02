@@ -313,3 +313,79 @@ if MODE == 'flow':
         x = flat(f)
         keep = {k: x.get(k) for k in ('name', 'nameAr', 'published', 'created', 'createdAt', 'qn', 'poster', 'posterUrl', 'year', 'tmdbId', 'kind') if k in x}
         print('   t', d, json.dumps(keep, ensure_ascii=False)[:300])
+
+# ---------- 13) purgeorphan: one orphan title tree, with a reference check before anything is deleted ----------
+if MODE == 'purgeorphan':
+    TID = os.environ.get('TID') or 'tmx45s8r8dh6ill'
+    JOB = os.environ.get('JOB') or 'jmx45se067m5ggt'
+    real = os.environ.get('PURGE') == '1'
+    print(f'purge target titles/{TID} job {JOB} mode ' + ('DELETE' if real else 'DRY RUN'))
+    ids, eps = set(), {}
+    for proj in (MAIN, ALT):
+        e = all_docs(proj, f'titles/{TID}/episodes')
+        eps[proj] = e
+        print(f'purge {proj}: episodes under {TID} = {len(e)} -> {sorted(e)}')
+        for f in e.values():
+            for v in f.values():
+                m = RX.match(v.get('stringValue') or '')
+                if m:
+                    ids.add(m.group(1))
+    print('purge item ids in those episodes:', len(ids), sorted(ids))
+    ref = set()
+    for proj in (MAIN, ALT):
+        for tid, f in all_docs(proj, 'titles').items():
+            if tid == TID:
+                continue
+            for v in f.values():
+                m = RX.match(v.get('stringValue') or '')
+                if m and m.group(1) in ids:
+                    ref.add((proj, 'titles/' + tid, m.group(1)))
+            for ed, ef in all_docs(proj, f'titles/{tid}/episodes').items():
+                for v in ef.values():
+                    m = RX.match(v.get('stringValue') or '')
+                    if m and m.group(1) in ids:
+                        ref.add((proj, f'titles/{tid}/episodes/{ed}', m.group(1)))
+    print('purge references from other titles/episodes:', len(ref))
+    for r in sorted(ref)[:30]:
+        print('   ref', r)
+    if ref:
+        print('STOP: still referenced elsewhere - nothing deleted')
+    else:
+        for proj in (MAIN, ALT):
+            vm = all_docs(proj, 'vmirrors')
+            vk = all_docs(proj, 'vkeys')
+            st = all_docs(proj, 'pjstatus')
+            hit_vm = sorted(ids & set(vm))
+            hit_vk = sorted(ids & set(vk))
+            job_rows = [d for d, f in st.items() if (f.get('jobId') or {}).get('stringValue') == JOB]
+            urls = []
+            for i in hit_vm:
+                for v in (vm.get(i) or {}).values():
+                    for sv2 in v.get('arrayValue', {}).get('values', []):
+                        u = sv2.get('stringValue') or ''
+                        if u.startswith('http'):
+                            urls.append((i, u))
+            print(f'purge {proj} before: episodes {len(eps[proj])} | vmirrors hit {len(hit_vm)} | vkeys hit {len(hit_vk)} | pjstatus rows for job {len(job_rows)}')
+            print(f'purge {proj}: mirror ids {hit_vm}')
+            print(f'purge {proj}: storage urls {len(urls)}')
+            for i, u in urls:
+                print('   url', i, u)
+            if real:
+                d_ep = d_st = d_vm = d_vk = 0
+                for did in eps[proj]:
+                    if call('DELETE', (B % proj) + f'/titles/{TID}/episodes/{urllib.parse.quote(did)}')[0] == 200:
+                        d_ep += 1
+                for did in job_rows:
+                    if call('DELETE', (B % proj) + f'/pjstatus/{urllib.parse.quote(did)}')[0] == 200:
+                        d_st += 1
+                for i in hit_vm:
+                    if call('DELETE', (B % proj) + f'/vmirrors/{urllib.parse.quote(i)}')[0] == 200:
+                        d_vm += 1
+                for i in hit_vk:
+                    if call('DELETE', (B % proj) + f'/vkeys/{urllib.parse.quote(i)}')[0] == 200:
+                        d_vk += 1
+                after_ep = len(all_docs(proj, f'titles/{TID}/episodes'))
+                after_st = len(all_docs(proj, 'pjstatus'))
+                after_vm = len(all_docs(proj, 'vmirrors'))
+                after_vk = len(all_docs(proj, 'vkeys'))
+                print(f'purge {proj} after: deleted episodes {d_ep} pjstatus {d_st} vmirrors {d_vm} vkeys {d_vk} || now episodes {after_ep} pjstatus {after_st} vmirrors {after_vm} vkeys {after_vk}')

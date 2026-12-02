@@ -55,7 +55,8 @@ jobs:
         run: |
           set -euo pipefail
           U="${APK_URL:-https://github.com/${{ github.repository }}/releases/download/app-latest/filmko.apk}"
-          curl -fsSL --retry 3 -o filmko.apk "$U"
+          # the repo is private, so the asset download needs the run token
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o filmko.apk "$U"
           ls -l filmko.apk
           echo "SHA=$(sha256sum filmko.apk | cut -d' ' -f1)" >> "$GITHUB_ENV"
           echo "SIZE=$(stat -c%s filmko.apk)" >> "$GITHUB_ENV"

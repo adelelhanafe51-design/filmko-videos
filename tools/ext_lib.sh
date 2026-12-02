@@ -61,6 +61,39 @@ PYX
   case " $_DISABLED_CACHE " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
 
+# ---- sealed secrets: a doc whose payload is a _c field sealed with SEAL_KEY ----
+# The key never sits in a plain field any more, so a reader that asks for .fields.key reads
+# nothing and a publish cannot unwrap the video key at all.
+secrets_key() { # docPath -> the secret value on stdout, diagnostics on stderr
+  node -e '
+const crypto = require("crypto");
+const docPath = process.argv[1];
+let buf = "";
+process.stdin.on("data", (d) => (buf += d)).on("end", () => {
+  let doc = {};
+  try { doc = JSON.parse(buf || "{}"); } catch (e) { console.error("secrets " + docPath + ": unreadable doc"); process.exit(2); }
+  const sealed = (doc.fields && doc.fields._c && doc.fields._c.stringValue) || "";
+  const SEAL = process.env.SEAL_KEY || "";
+  if (!sealed.startsWith("1.1.")) { console.error("secrets " + docPath + ": no sealed payload in _c"); process.exit(2); }
+  if (!SEAL) { console.error("secrets " + docPath + ": SEAL_KEY is not set"); process.exit(3); }
+  const raw = Buffer.from(sealed.slice(4).replace(/-/g, "+").replace(/_/g, "/"), "base64");
+  const iv = raw.subarray(0, 12), tag = raw.subarray(raw.length - 16), ct = raw.subarray(12, raw.length - 16);
+  let pt = null;
+  for (const aad of [docPath, docPath.split("/").pop()]) {
+    try {
+      const d = crypto.createDecipheriv("aes-256-gcm", Buffer.from(SEAL, "base64"), iv);
+      d.setAAD(Buffer.from(aad, "utf8")); d.setAuthTag(tag);
+      pt = JSON.parse(Buffer.concat([d.update(ct), d.final()]).toString("utf8"));
+      break;
+    } catch (e) { pt = null; }
+  }
+  if (!pt) { console.error("secrets " + docPath + ": cannot unseal with this SEAL_KEY"); process.exit(4); }
+  const v = pt.key || pt.priv || "";
+  if (!v) { console.error("secrets " + docPath + ": unsealed but has no key/priv field (has: " + Object.keys(pt).join(",") + ")"); process.exit(5); }
+  process.stdout.write(v);
+});' "$1"
+}
+
 # ---- telegram: one bot+chat is allowed 20 documents a minute, and a 429 names its own wait ----
 # Every upload goes through tg_doc so a publish of a long video neither trips the limit nor hammers
 # Telegram when it does. Reads (getFile + download) are not rate limited the same way.

@@ -49,7 +49,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - run: python3 -m pip install --quiet pyjwt cryptography
+      - run: python3 -m pip install --quiet pyjwt cryptography huggingface_hub
       - name: get the built apk
         if: ${{ inputs.verify_only == false }}
         run: |
@@ -121,10 +121,13 @@ jobs:
           PY
                 ;;
               gitlab)
-                pid=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1].replace('https://gitlab.com/','').strip('/'),safe=''))" "$base")
                 tok="${GL_PAT:-$cred}"
-                code=$(curl -s -o /dev/null -w '%{http_code}' --header "PRIVATE-TOKEN: $tok" --upload-file filmko.apk \
-                  "https://gitlab.com/api/v4/projects/$pid/packages/generic/filmko-app/$VER/filmko.apk")
+                case "$base" in
+                  */api/v4/*) url="${base%/}/filmko-app/$VER/filmko.apk"; pid="$base" ;;
+                  *) pid=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1].replace('https://gitlab.com/','').strip('/'),safe=''))" "$base")
+                     url="https://gitlab.com/api/v4/projects/$pid/packages/generic/filmko-app/$VER/filmko.apk" ;;
+                esac
+                code=$(curl -s -o /dev/null -w '%{http_code}' --header "PRIVATE-TOKEN: $tok" --upload-file filmko.apk "$url")
                 echo "gitlab upload $code"
                 [ "$code" = "201" ] || [ "$code" = "200" ] || { echo "gitlab failed: project $pid, token user $(curl -s -H "PRIVATE-TOKEN: $tok" https://gitlab.com/api/v4/user | python3 -c 'import json,sys;print(json.load(sys.stdin).get("username"))')"; fail=1; }
                 ;;

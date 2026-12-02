@@ -1,7 +1,8 @@
-name: tg-stream-copy
-# Fill the streaming card: re-upload a published video's telegram parts from the storage channel to the
-# stream channel (-1006095424937), verify by reading them back, and append the new refs to the same
-# vmirrors arrays. Reads nothing from GitHub.
+name: tg-register-then-stream
+# Finish run 46780831446's job without re-uploading 4.5 GB: the six quality files were uploaded and
+# read-back verified in the storage channel, then registration aborted on a sealed secret. This writes
+# vkeys/vmirrors from the refs the run produced, then copies the same parts into the stream channel and
+# appends those refs. Reads nothing from GitHub except the release key.
 on:
   push:
     branches: [tg-publish]
@@ -15,10 +16,30 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: tg-stream-copy
+  group: tg-register-stream
   cancel-in-progress: false
 jobs:
+  register:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ID: ${{ github.event.inputs.id || 'tstwings1927' }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      DRY_RUN: "0"
+      REFS: '{"tstwings1927_1080":"tg://-1005966164112/m:BQACAgQAAyEGAAMBY5xwkAAD82sPamS43BSJWTSdpNhflU3nyW_EAAK-JAAChqWAUNDhB-jw6EUoPQQ","tstwings1927_144":"tg://-1005966164112/m:BQACAgQAAyEGAAMBY5xwkAAD-2sPan1JnAjpvpDwixOoOrRjYXA_AALGJAAChqWAUNlqCJtFlt8ePQQ","tstwings1927_240":"tg://-1005966164112/m:BQACAgQAAyEGAAMBY5xwkAACAQlrD2qnKy92MyltIH5ByUQLVzb9DAAC1CQAAoalgFB8evAylIVmND0E","tstwings1927_360":"tg://-1005966164112/m:BQACAgQAAyEGAAMBY5xwkAACASNrD2r7aIl5YWqBPEEOTaRoTu059wAC7iQAAoalgFBOscBdc4QqNj0E","tstwings1927_480":"tg://-1005966164112/m:BQACAgQAAyEGAAMBY5xwkAACAUprD2t23yOHi1WEw9qnRXdW6Vr1JQACFSUAAoalgFD6uZK7g2uBYD0E","tstwings1927_720":"tg://-1005966164112/m:BQACAgQAAyEGAAMBY5xwkAACAZVrD2xyagAB10CVcH4yFow6ZjoBEhMAAmAlAAKGpYBQP-gXsZuWWrQ9BA"}'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: register vkeys + vmirrors from the verified refs
+        run: python3 tools/tg_register.py
   copy:
+    needs: register
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:

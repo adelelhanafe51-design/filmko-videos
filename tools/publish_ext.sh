@@ -18,7 +18,7 @@ MIN_COPIES="${MIN_COPIES:-2}"
 # DRY_RUN=1: do everything except Firestore writes and GitHub deletion.
 
 printf '%s' "$ID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
-command -v gh >/dev/null && command -v jq >/dev/null \
+command -v gh >/dev/null && command -v jq >/dev/null && command -v node >/dev/null \
   && command -v openssl >/dev/null && command -v python3 >/dev/null || { echo "missing tools"; exit 1; }
 
 . "$SCRIPT_DIR/pjstatus.sh" 2>/dev/null || true
@@ -224,8 +224,11 @@ k_b64=""
 if [ -n "$existing_k" ] && [ "$(printf '%s' "$existing_k" | base64 -d 2>/dev/null | wc -c)" = "32" ]; then
   echo "vkeys/$ID: existing k valid (32 bytes) - kept"
 else
-  enc_key_b64="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/secrets/enc" | jq -r '.fields.key.stringValue // empty')"
-  [ -n "$enc_key_b64" ] || { echo "ABORT: secrets/enc private key unreadable - GitHub release untouched"; exit 1; }
+  # secrets/enc may be sealed (one "_c" blob, AES-256-GCM under SEAL_KEY) or legacy plain fields.
+  # tools/fs.mjs secretMap reads both, so the unseal lives in one place and sealing the doc never
+  # breaks this path again.
+  enc_key_b64="$(node "$SCRIPT_DIR/secret_get.mjs" secrets/enc 2>/tmp/secret_get.err | jq -r '.key // empty' || true)"
+  [ -n "$enc_key_b64" ] || { echo "ABORT: secrets/enc private key unreadable ($(head -c 120 /tmp/secret_get.err 2>/dev/null | tr -d '\r\n')) - GitHub release untouched"; exit 1; }
   printf '%s' "$enc_key_b64" | base64 -d > /tmp/enc_priv.der 2>/dev/null
   openssl pkey -inform DER -in /tmp/enc_priv.der -out /tmp/enc_priv.pem 2>/dev/null
   chmod 600 /tmp/enc_priv.der /tmp/enc_priv.pem

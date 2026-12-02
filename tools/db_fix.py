@@ -270,3 +270,16 @@ if MODE == 'jobdetail':
         links = f.get('links', {}).get('arrayValue', {}).get('values', [])
         print('job', did, json.dumps({k: v for k, v in flat.items() if k != 'links'}, ensure_ascii=False)[:600])
         print('    links:', len(links), [(l.get('mapValue', {}).get('fields', {}).get('u', {}) or {}).get('stringValue', '')[:60] for l in links[:3]])
+
+# ---------- 11) cleanjobs: remove failed prepjob runs (failed runs, not content) ----------
+if MODE == 'cleanjobs':
+    for proj in (MAIN, ALT):
+        docs = all_docs(proj, 'prepjobs')
+        failed = [d for d, f in docs.items() if (f.get('state') or {}).get('stringValue') == 'failed']
+        print(f'cleanjobs {proj}: prepjobs {len(docs)} | failed {len(failed)}')
+        removed = 0
+        for d in failed:
+            if call('DELETE', (B % proj) + f'/prepjobs/{urllib.parse.quote(d)}')[0] == 200:
+                removed += 1
+        left = all_docs(proj, 'prepjobs')
+        print(f'cleanjobs {proj}: deleted {removed} | prepjobs now {len(left)} | states {sorted({(f.get("state") or {}).get("stringValue","") for f in left.values()})}')

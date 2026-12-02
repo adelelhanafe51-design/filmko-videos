@@ -313,11 +313,21 @@ jobs:
               fi
               if [ "$segok" = 1 ]; then
                 mkdir -p work/segs
-                _dl=0
+                # pull the segments six at a time instead of one repo after another: collecting took 12 minutes
+                # on its own, longer than encoding a slice.
+                mkdir -p work/segs; _dpid=()
                 for _rp in "$GITHUB_REPOSITORY" "$REPO_B"; do
-                  gh release download "$TAGP" -R "$_rp" -p 'seg-*.mp4' -D work/segs --clobber >/dev/null 2>&1 && _dl=1 || true
+                  _tk="${GH_TOKEN:-}"; [ "$_rp" = "$GITHUB_REPOSITORY" ] || _tk="$(stok "$_rp")"
+                  for _an in $(GH_TOKEN="$_tk" gh release view "$TAGP" -R "$_rp" --json assets -q '.assets[].name' 2>/dev/null | grep '^seg-'); do
+                    ( GH_TOKEN="$_tk" gh release download "$TAGP" -R "$_rp" -p "$_an" -D work/segs --clobber >/dev/null 2>&1 || true ) &
+                    _dpid+=($!)
+                    while [ "$(jobs -rp | wc -l)" -ge 6 ]; do sleep 1; done
+                  done
                 done
-                [ "$_dl" = 1 ] && echo "T_SEG_COLLECTED $(date -u +%H:%M:%S)" || segok=0
+                for _p in "${_dpid[@]}"; do wait "$_p" || true; done
+                _want=$(( NSEG * $(printf '%s' "$SEGQ" | wc -w) )); _got=$(ls work/segs/seg-*.mp4 2>/dev/null | wc -l)
+                echo "collected segments: $_got of $_want"
+                [ "$_got" -ge "$_want" ] && echo "T_SEG_COLLECTED $(date -u +%H:%M:%S)" || segok=0
               fi
               if [ "$segok" = 1 ]; then
                 mq() { # join one quality (parallel per quality)

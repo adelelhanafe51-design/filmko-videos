@@ -283,3 +283,33 @@ if MODE == 'cleanjobs':
                 removed += 1
         left = all_docs(proj, 'prepjobs')
         print(f'cleanjobs {proj}: deleted {removed} | prepjobs now {len(left)} | states {sorted({(f.get("state") or {}).get("stringValue","") for f in left.values()})}')
+
+# ---------- 12) flow: full read of the live task chain ----------
+if MODE == 'flow':
+    def flat(f):
+        out = {}
+        for k, v in f.items():
+            for t in ('stringValue', 'integerValue', 'booleanValue', 'doubleValue'):
+                if t in v:
+                    out[k] = v[t]
+        return out
+    for proj in (MAIN, ALT):
+        pj = all_docs(proj, 'prepjobs')
+        print(f'flow {proj} prepjobs {len(pj)}')
+        for d, f in pj.items():
+            print('   job', d, json.dumps(flat(f), ensure_ascii=False)[:600])
+        st = all_docs(proj, 'pjstatus')
+        print(f'flow {proj} pjstatus {len(st)}')
+        rows = sorted(st.items(), key=lambda kv: str(flat(kv[1]).get('at') or ''), reverse=True)
+        for d, f in rows[:12]:
+            print('   st', d, json.dumps(flat(f), ensure_ascii=False)[:400])
+        pq = all_docs(proj, 'pqueue')
+        print(f'flow {proj} pqueue {len(pq)}')
+        for d, f in pq.items():
+            print('   q', d, json.dumps(flat(f), ensure_ascii=False)[:300])
+    tt = all_docs(MAIN, 'titles')
+    print(f'flow titles {len(tt)}')
+    for d, f in tt.items():
+        x = flat(f)
+        keep = {k: x.get(k) for k in ('name', 'nameAr', 'published', 'created', 'createdAt', 'qn', 'poster', 'posterUrl', 'year', 'tmdbId', 'kind') if k in x}
+        print('   t', d, json.dumps(keep, ensure_ascii=False)[:300])

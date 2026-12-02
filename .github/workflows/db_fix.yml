@@ -27,6 +27,10 @@ on:
         description: "expected name from tmdb (tset guard)"
         type: string
         default: ""
+      pubval:
+        description: "1 = published true, anything else false (tpub)"
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -40,6 +44,7 @@ jobs:
       JOB: ${{ inputs.job }}
       TMDBID: ${{ inputs.tmdbid }}
       TMDBNAME: ${{ inputs.tmdbname }}
+      PUBVAL: ${{ inputs.pubval }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5

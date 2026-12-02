@@ -536,6 +536,20 @@ if MODE == 'tlist':
             pub = (f.get('published') or {}).get('booleanValue')
             print('   ', did, '|', json.dumps(nm, ensure_ascii=False)[:60], '| published', pub, '| fields', len(f))
 
+# ---------- 23) tpub: take a title out of the app (reversible) or put it back ----------
+if MODE == 'tpub':
+    TID = os.environ.get('TID') or ''
+    VAL = (os.environ.get('PUBVAL') or '0') == '1'
+    for proj in (MAIN, ALT):
+        doc = get_doc(proj, 'titles', TID)
+        if doc is None:
+            print(proj, TID, 'NOT FOUND')
+            continue
+        before = (doc.get('published') or {}).get('booleanValue')
+        ok = patch_masked(proj, 'titles', TID, {'published': {'booleanValue': VAL}})
+        after = (get_doc(proj, 'titles', TID) or {}).get('published') or {}
+        print(proj, TID, 'published', before, '->', after.get('booleanValue'), 'ok', ok)
+
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}

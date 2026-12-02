@@ -8,7 +8,7 @@ const { token, project } = await fsToken(process.env.FIREBASE_SA);
 const fs = fsClient(token, project);
 const kd = secretMap('secrets/tmdb', await fs.getDoc('secrets/tmdb'), process.env.SEAL_KEY);
 const tmdb = makeTmdb(kd.key || kd.api_key || kd.v3);
-const alerts = []; let fixed = 0;
+const alerts = []; const soft = new Set(); let fixed = 0;
 const titles = await fs.listDocs('titles', 300);
 for (const d of titles) {
   const id = d.name.split('/').pop(); let f = d.fields || {};
@@ -25,7 +25,12 @@ for (const d of titles) {
         f = { ...f, ...patch }; miss = missingTitleFields(f);
       } catch (e) { console.error(`autofix ${id} failed: ${e.message}`); }
     }
-    if (miss.length) alerts.push(`عنوان «${strField(d, 'name') || id}» ناقص: ${miss.join(', ')}`);
+    if (miss.length) {
+      // a draft may still be incomplete; a published title must never be. The alert is recorded either way.
+      const t = `عنوان «${strField(d, 'name') || id}» ناقص: ${miss.join(', ')}`;
+      alerts.push(t);
+      if (!f.published?.booleanValue) soft.add(t);
+    }
   }
   // every cast member needs an actors/<id> doc with photo or bio (the app shows the avatar and profile card from it)
   try {
@@ -100,5 +105,8 @@ if (alerts.length) {
   items = items.filter((i) => !String(i.text).startsWith('[audit]'));
   for (const a of alerts) items.push({ level: 'warn', text: `[audit] ${a}`, at: Date.now() });
   await fs.patchDoc('config/alerts', { items: sv(JSON.stringify(items)) });
-  console.error(alerts.join('\n')); process.exit(1);
+  const hard = alerts.filter((a) => !soft.has(a));
+  console.error(alerts.join('\n'));
+  if (hard.length) process.exit(1);
+  console.log(`draft-only alerts: ${alerts.length} (nothing published is affected)`);
 }

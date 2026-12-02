@@ -144,3 +144,36 @@ if MODE in ('all', 'orphans'):
         print(f'orphans {proj}: {len(orphan)} unreferenced | file still there: {live} | file gone: {dead} | no direct url: {unknown}')
         for s in samples:
             print('   live sample', s)
+
+# ---------- 5) prune: delete ONLY mirror entries whose files are confirmed gone ----------
+if MODE == 'prune':
+    for proj in (MAIN, ALT):
+        titles = all_docs(proj, 'titles')
+        ids = set()
+        for f in titles.values():
+            for v in f.values():
+                m2 = RX.match(v.get('stringValue', '') or '')
+                if m2:
+                    ids.add(m2.group(1))
+        vm = all_docs(proj, 'vmirrors')
+        orphan = sorted(set(vm) - ids)
+        dead, live = [], []
+        for oid in orphan:
+            urls = [s.get('stringValue', '') for v in (vm[oid] or {}).values() for s in v.get('arrayValue', {}).get('values', []) if s.get('stringValue', '').startswith('http')]
+            ok = False
+            for u in urls[:2]:
+                try:
+                    r = urllib.request.urlopen(urllib.request.Request(u, headers={'Range': 'bytes=0-0', 'User-Agent': 'filmko-audit'}), timeout=20)
+                    if r.status in (200, 206):
+                        ok = True
+                    r.close()
+                except Exception:
+                    pass
+            (live if ok else dead).append(oid)
+        print(f'prune {proj}: unreferenced {len(orphan)} | confirmed gone {len(dead)} | still live {len(live)}')
+        print(f'prune {proj}: kept (file still there): {live}')
+        removed = 0
+        for oid in dead:
+            if call('DELETE', (B % proj) + f'/vmirrors/{urllib.parse.quote(oid)}')[0] == 200:
+                removed += 1
+        print(f'prune {proj}: deleted {removed} of {len(dead)} dead mirror entries (vkeys left untouched)')

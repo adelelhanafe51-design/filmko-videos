@@ -1,0 +1,145 @@
+name: release
+# خطوة نشر واحدة: ترفع النسخة على كل الأسطح، تحدّث بوابة التحديث، وبعدين تقرا كل سطح وتفشل لو أي واحد لسه بيقدّم القديم.
+# الاستخدام: workflow_dispatch بالاسم والكود، و apk_url = لينك الملف المبني (افتراضيًا آخر أصل على release app-latest).
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "الإصدار (مثال 2.8.19)"
+        required: true
+      code:
+        description: "versionCode"
+        required: true
+      apk_url:
+        description: "لينك APK المبني (فاضي = أصل filmko.apk على release app-latest)"
+        required: false
+      notes:
+        description: "ملاحظة المستخدم (تظهر في نافذة التحديث)"
+        required: false
+      notes_internal:
+        description: "ملاحظة داخلية (لا تظهر للمستخدم)"
+        required: false
+      verify_only:
+        description: "فحص الأسطح فقط بدون رفع أو تعديل"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
+      EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
+      GH_TOKEN: ${{ github.token }}
+      VER: ${{ inputs.name }}
+      CODE: ${{ inputs.code }}
+      APK_URL: ${{ inputs.apk_url }}
+      NOTES: ${{ inputs.notes }}
+      NOTES_INT: ${{ inputs.notes_internal }}
+      VERIFY_ONLY: ${{ inputs.verify_only }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: get the built apk
+        if: ${{ inputs.verify_only == false }}
+        run: |
+          set -euo pipefail
+          U="${APK_URL:-https://github.com/${{ github.repository }}/releases/download/app-latest/filmko.apk}"
+          curl -fsSL --retry 3 -o filmko.apk "$U"
+          ls -l filmko.apk
+          echo "SHA=$(sha256sum filmko.apk | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "SIZE=$(stat -c%s filmko.apk)" >> "$GITHUB_ENV"
+      - name: mirrors (github releases)
+        if: ${{ inputs.verify_only == false }}
+        run: |
+          set -euo pipefail
+          # نفس المستودع + كل ميرور من MIRROR_REPOS (سطر: owner/repo=token)
+          while IFS='=' read -r repo tok; do
+            [ -n "$repo" ] && [ -n "$tok" ] || continue
+            old=$(curl -s -H "Authorization: Bearer $tok" "https://api.github.com/repos/$repo/releases/tags/app-latest" \
+              | python3 -c "import json,sys;d=json.load(sys.stdin);print(' '.join(str(a['id']) for a in d.get('assets',[]) if a['name']=='filmko.apk'))" || true)
+            for a in $old; do curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $tok" "https://api.github.com/repos/$repo/releases/assets/$a" || true; done
+            rid=$(curl -s -H "Authorization: Bearer $tok" "https://api.github.com/repos/$repo/releases/tags/app-latest" | python3 -c "import json,sys;print(json.load(sys.stdin).get('id',''))")
+            [ -n "$rid" ] || { echo "no app-latest release on $repo"; exit 1; }
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" \
+              -H "Content-Type: application/vnd.android.package-archive" --data-binary @filmko.apk \
+              "https://uploads.github.com/repos/$repo/releases/$rid/assets?name=filmko.apk")
+            echo "$repo upload $code"
+            [ "$code" = "201" ] || exit 1
+          done <<< "$MIRROR_REPOS"
+      - name: hugging face + gitlab
+        if: ${{ inputs.verify_only == false }}
+        run: |
+          set -euo pipefail
+          while IFS='|' read -r prov nm cred base; do
+            [ -n "$prov" ] || continue
+            case "$prov" in
+              hf)
+                python3 - "$cred" "$base" <<'PY'
+import sys, os
+from huggingface_hub import HfApi
+cred, base = sys.argv[1], sys.argv[2]
+repo = base.replace("https://huggingface.co/datasets/", "").strip("/")
+HfApi(token=cred).upload_file(path_or_fileobj="filmko.apk", path_in_repo="filmko.apk", repo_id=repo, repo_type="dataset", commit_message="filmko.apk " + os.environ.get("VER", ""))
+print("hf uploaded", repo)
+PY
+                ;;
+              gitlab)
+                pid=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1].replace('https://gitlab.com/','').strip('/'),safe=''))" "$base")
+                code=$(curl -s -o /dev/null -w '%{http_code}' --header "PRIVATE-TOKEN: $cred" --upload-file filmko.apk \
+                  "https://gitlab.com/api/v4/projects/$pid/packages/generic/filmko-app/$VER/filmko.apk")
+                echo "gitlab upload $code"
+                [ "$code" = "201" ] || [ "$code" = "200" ] || exit 1
+                ;;
+            esac
+          done <<< "$EXT_TARGETS"
+      - name: update gate (config/app)
+        if: ${{ inputs.verify_only == false }}
+        env:
+          PIN: 59b4ce7c7b5c230472888e229ec6eaf92e1a5ef60e6156b3a70d83458bdff117
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+import json, os, time, urllib.request, urllib.parse
+import jwt
+sa = json.loads(os.environ['FIREBASE_SA']); now = int(time.time())
+claim = {'iss': sa['client_email'], 'scope': 'https://www.googleapis.com/auth/datastore',
+         'aud': 'https://oauth2.googleapis.com/token', 'iat': now, 'exp': now + 3600}
+body = urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                               'assertion': jwt.encode(claim, sa['private_key'], algorithm='RS256')}).encode()
+tok = json.load(urllib.request.urlopen(urllib.request.Request('https://oauth2.googleapis.com/token', data=body), timeout=30))['access_token']
+U = "https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents/config/app" % sa['project_id']
+H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
+cur = json.load(urllib.request.urlopen(urllib.request.Request(U, headers=H), timeout=30))
+keep = {k: list(v.values())[0] for k, v in (cur.get('fields') or {}).items()}
+new = {
+    'latestCode': {'integerValue': os.environ['CODE']},
+    'latestName': {'stringValue': os.environ['VER']},
+    'minCode': {'integerValue': os.environ['CODE']},
+    'apkSize': {'integerValue': os.environ['SIZE']},
+    'apkSha256': {'stringValue': os.environ['SHA']},
+    'certSha256': {'stringValue': os.environ['PIN']},
+}
+if os.environ.get('NOTES'): new['notesAr'] = {'stringValue': os.environ['NOTES']}
+if os.environ.get('NOTES_INT'): new['notesInternal'] = {'stringValue': os.environ['NOTES_INT']}
+print('BEFORE', {k: keep.get(k) for k in new})
+b = json.dumps({'fields': new}).encode()
+mask = '&'.join('updateMask.fieldPaths=' + k for k in new)
+res = json.load(urllib.request.urlopen(urllib.request.Request(U + '?' + mask, data=b, headers=H, method='PATCH'), timeout=30))
+print('AFTER ', {k: list(v.values())[0] for k, v in res['fields'].items() if k in new})
+PY
+      - name: verify every surface (fails loudly)
+        run: |
+          set -euo pipefail
+          GL=$(echo "$EXT_TARGETS" | awk -F'|' '$1=="gitlab"{print $3; exit}')
+          GL_TOKEN="$GL" node tools/release_verify.mjs --code "$CODE" --name "$VER" ${SHA:+--sha "$SHA"} ${SIZE:+--size "$SIZE"}

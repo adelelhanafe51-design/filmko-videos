@@ -1,0 +1,25 @@
+name: keycheck
+run-name: keycheck (read-only: does secrets/enc pair with flk-pub.pem)
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: video id whose wrapped key to try (optional)
+        required: false
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ID: ${{ inputs.id }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: key pair facts
+        shell: bash
+        run: bash tools/keycheck.sh

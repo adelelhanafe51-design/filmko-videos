@@ -152,39 +152,6 @@ fspatch() { # path jsonfields
   curl -sf -X PATCH "$FS/$1" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$2" >/dev/null
 }
 
-# sealed secrets: secrets/<name> keeps its payload in _c (AES-256-GCM under SEAL_KEY,
-# "1.1." + b64url(iv12+ct+tag16), AAD = the full doc path). secrets_key prints the
-# payload's key field (or priv) and nothing else.
-secrets_key() { # docPath -> the secret value on stdout, diagnostics on stderr
-  node -e '
-const crypto = require("crypto");
-const docPath = process.argv[1];
-let buf = "";
-process.stdin.on("data", (d) => (buf += d)).on("end", () => {
-  let doc = {};
-  try { doc = JSON.parse(buf || "{}"); } catch (e) { console.error("secrets " + docPath + ": unreadable doc"); process.exit(2); }
-  const sealed = (doc.fields && doc.fields._c && doc.fields._c.stringValue) || "";
-  const SEAL = process.env.SEAL_KEY || "";
-  if (!sealed.startsWith("1.1.")) { console.error("secrets " + docPath + ": no sealed payload in _c"); process.exit(2); }
-  if (!SEAL) { console.error("secrets " + docPath + ": SEAL_KEY is not set"); process.exit(3); }
-  const raw = Buffer.from(sealed.slice(4).replace(/-/g, "+").replace(/_/g, "/"), "base64");
-  const iv = raw.subarray(0, 12), tag = raw.subarray(raw.length - 16), ct = raw.subarray(12, raw.length - 16);
-  let pt = null;
-  for (const aad of [docPath, docPath.split("/").pop()]) {
-    try {
-      const d = crypto.createDecipheriv("aes-256-gcm", Buffer.from(SEAL, "base64"), iv);
-      d.setAAD(Buffer.from(aad, "utf8")); d.setAuthTag(tag);
-      pt = JSON.parse(Buffer.concat([d.update(ct), d.final()]).toString("utf8"));
-      break;
-    } catch (e) { pt = null; }
-  }
-  if (!pt) { console.error("secrets " + docPath + ": cannot unseal with this SEAL_KEY"); process.exit(4); }
-  const v = pt.key || pt.priv || "";
-  if (!v) { console.error("secrets " + docPath + ": unsealed but has no key/priv field (has: " + Object.keys(pt).join(",") + ")"); process.exit(5); }
-  process.stdout.write(v);
-});' "$1"
-}
-
 # target doc: titles/$TITLE_ID for movies, or a full DOC_PATH for series episodes
 # (e.g. titles/<titleId>/episodes/s01e003 - then only quality + play/dl links are written)
 # queue mode: DOC_PATH comes from the pjstatus doc written by fetch

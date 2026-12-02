@@ -11,6 +11,7 @@ on:
       start: { description: slice start seconds, required: true }
       len: { description: slice length seconds (0 = to the end), required: true }
       qualities: { description: "space separated qualities, e.g. 144 240 360 480 720 1080", required: true }
+      piece: { description: "1 = this slice's source piece is in the part release (src-<idx>.mkv), download it instead of the origin", required: false }
       bitrate1080: { description: fitted 1080 bitrate for this film (bps), required: false }
       url: { description: direct link (empty when job_id given), required: false }
       job_id: { description: pqueue job id, required: false }
@@ -35,6 +36,7 @@ jobs:
       LEN: ${{ inputs.len }}
       QUALS: ${{ inputs.qualities }}
       BR1080: ${{ inputs.bitrate1080 }}
+      PIECE: ${{ inputs.piece }}
       JOB_ID: ${{ inputs.job_id }}
       ITEM_ID: ${{ inputs.item_id }}
       SOURCES: ${{ inputs.sources }}
@@ -50,20 +52,27 @@ jobs:
           printf '%s' "$VID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
           printf '%s %s %s' "$IDX" "$START" "$LEN" | grep -Eq '^[0-9]+ [0-9]+ [0-9]+$' || { echo "bad numbers"; exit 1; }
           printf '%s' "$QUALS" | grep -Eq '^[0-9 ]+$' || { echo "bad qualities"; exit 1; }
-          if [ -z "$URL" ] && [ -n "$JOB_ID" ]; then
-            QL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { echo "cannot read link"; exit 1; }
-            URL="$(printf '%s\n' "$QL" | sed -n 1p)"
-          fi
-          [ -n "$URL" ] || { echo "no url"; exit 1; }
+          mkdir -p work; SRC=work/src.bin
+          got=0; SEEK=1
           sudo apt-get update -qq >/dev/null
           sudo apt-get install -y -qq ffmpeg aria2 >/dev/null
-          mkdir -p work; SRC=work/src.bin
-          got=0
-          while IFS= read -r u; do
-            [ -n "$u" ] || continue
-            rm -f "$SRC"
-            if aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 --check-certificate=true ${REFERER:+--referer="$REFERER"} -d work -o src.bin "$u" && [ -s "$SRC" ]; then got=1; break; fi
-          done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
+          if [ "${PIECE:-}" = 1 ]; then
+            if gh release download "part-$VID" -p "src-$IDX.mkv" -D work --clobber && [ -s "work/src-$IDX.mkv" ]; then
+              mv "work/src-$IDX.mkv" "$SRC"; got=1; SEEK=0; echo "T_SEG_PIECE $(date -u +%H:%M:%S) bytes=$(stat -c %s "$SRC")"
+            else echo "piece download failed, falling back to the origin"; rm -f "work/src-$IDX.mkv"; fi
+          fi
+          if [ "$got" != 1 ]; then
+            if [ -z "$URL" ] && [ -n "$JOB_ID" ]; then
+              QL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { echo "cannot read link"; exit 1; }
+              URL="$(printf '%s\n' "$QL" | sed -n 1p)"
+            fi
+            [ -n "$URL" ] || { echo "no url"; exit 1; }
+            while IFS= read -r u; do
+              [ -n "$u" ] || continue
+              rm -f "$SRC"
+              if aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 --check-certificate=true ${REFERER:+--referer="$REFERER"} -d work -o src.bin "$u" && [ -s "$SRC" ]; then got=1; break; fi
+            done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
+          fi
           [ "$got" = 1 ] || { echo "download failed"; exit 1; }
           H="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$SRC" | head -n1 | tr -d '\r')"
           W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" | head -n1 | tr -d '\r')"
@@ -85,7 +94,7 @@ jobs:
             ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast "${RC[@]}" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/seg-$q-$IDX.mp4")
             i=$((i+1))
           done
-          TIME=(-ss "$START"); [ "$LEN" -gt 0 ] && TIME+=(-t "$LEN")
+          TIME=(); if [ "$SEEK" = 1 ]; then TIME=(-ss "$START"); [ "$LEN" -gt 0 ] && TIME+=(-t "$LEN"); fi
           echo "T_SEG_START $(date -u +%H:%M:%S) idx=$IDX start=$START len=$LEN q=$QUALS"
           ffmpeg -nostdin -loglevel error -y "${TIME[@]}" -i "$SRC" -filter_complex "$FC" "${ARGS[@]}"
           echo "T_SEG_DONE $(date -u +%H:%M:%S)"

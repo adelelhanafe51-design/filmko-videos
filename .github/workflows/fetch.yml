@@ -212,11 +212,29 @@ jobs:
               SBR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$SBR" -ge 300000 ] || SBR=300000; [ "$SBR" -le 8000000 ] || SBR=8000000
               TAGP="part-$VID"; gh release delete "$TAGP" --cleanup-tag -y >/dev/null 2>&1 || true
               gh release create "$TAGP" -t "$TAGP" -n "temporary: parallel slices (auto-deleted)" >/dev/null
-              echo "T_SEG_DISPATCH $(date -u +%H:%M:%S) slices=$NSEG len=$SL q=$SEGQ"
+              # source once: the film is already on this runner (work/src.bin). Cut it into NSEG pieces with a stream copy
+              # (no re-encode, seconds) and put the pieces in the temp release; each slice then downloads only its own piece
+              # (1/NSEG of the film) from GitHub instead of pulling the whole source from the origin host itself.
+              PIECE=0
+              mkdir -p work/pieces
+              if ffmpeg -nostdin -loglevel error -y -i work/src.bin -map 0:v:0 -map 0:a:0? -sn -dn -c copy -f segment -segment_time "$SL" -segment_start_number 0 -reset_timestamps 1 "work/pieces/src-%d.mkv"; then
+                NP="$(ls work/pieces/src-*.mkv 2>/dev/null | wc -l)"; PSUM=0
+                for ((pi=0; pi<NP; pi++)); do pd="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "work/pieces/src-$pi.mkv" 2>/dev/null | head -n1 | cut -d. -f1)"; PSUM=$((PSUM + ${pd:-0})); done
+                # pieces must be 2..NSEG files whose lengths add up to the source (within 2%)
+                if [ "$NP" -ge 2 ] && [ "$NP" -le "$NSEG" ] && [ $(( (PSUM - SRC_DUR) * (PSUM - SRC_DUR) * 2500 )) -le $(( SRC_DUR * SRC_DUR )) ]; then
+                  if gh release upload "$TAGP" work/pieces/src-*.mkv --clobber >/dev/null 2>&1 \
+                     && [ "$(gh release view "$TAGP" --json assets -q '[.assets[].name|select(test("^src-[0-9]+\\.mkv$"))]|length' 2>/dev/null || echo 0)" -eq "$NP" ]; then
+                    PIECE=1; NSEG="$NP"
+                  else echo "piece upload incomplete, slices will download the source themselves"; fi
+                else echo "pieces unusable (n=$NP sum=$PSUM src=$SRC_DUR), slices will download the source themselves"; fi
+              else echo "piece cut failed, slices will download the source themselves"; fi
+              rm -rf work/pieces
+              echo "T_PIECES_DONE $(date -u +%H:%M:%S) piece=$PIECE n=$NSEG"
+              echo "T_SEG_DISPATCH $(date -u +%H:%M:%S) slices=$NSEG len=$SL q=$SEGQ piece=$PIECE"
               disp=0
               for ((si=0; si<NSEG; si++)); do
                 sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
-                sargs=(-f id="$VID" -f tag="$TAG" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
+                sargs=(-f id="$VID" -f tag="$TAG" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f piece="$PIECE" -f referer="${REFERER:-}")
                 if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
                 [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
                 gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}" && disp=$((disp+1)) || echo "slice $si dispatch failed"

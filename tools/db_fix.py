@@ -449,6 +449,42 @@ if MODE == 'cfgdocs':
         hub = all_docs(proj, 'hub')
         print(f'cfgdocs {proj}: hub docs {sorted(hub)}')
 
+# ---------- 19) tfix: a title doc missing qrOff/dlOff fails the post-publish self-check ----------
+def patch_masked(p, cid, did, fields):
+    mask = '&'.join('updateMask.fieldPaths=' + k for k in fields)
+    return call('PATCH', (B % p) + f'/{cid}/{urllib.parse.quote(did)}?' + mask, {'fields': fields})[0] == 200
+
+
+if MODE == 'tfix':
+    TID = os.environ.get('TID') or 'mx5eorsr9mtj0'
+    from collections import Counter
+    for proj in (MAIN, ALT):
+        doc = get_doc(proj, 'titles', TID)
+        if doc is None:
+            print(proj, 'title', TID, 'NOT FOUND')
+            continue
+        print(proj, 'title', TID, 'keys', len(sorted(doc)))
+        for k in ('name', 'type', 'tmdbId', 'published', 'qrOff', 'dlOff'):
+            print('   ', k, '=', json.dumps(doc.get(k), ensure_ascii=False) if k in doc else 'MISSING')
+        others = all_docs(proj, 'titles')
+        c = Counter()
+        for did, f in others.items():
+            if did == TID:
+                continue
+            for k in ('qrOff', 'dlOff'):
+                v = f.get(k)
+                c[k + '=' + (json.dumps(v, ensure_ascii=False) if v else 'MISSING')] += 1
+        print(proj, 'other titles', len(others) - 1, dict(c))
+        missing = [k for k in ('qrOff', 'dlOff') if k not in doc]
+        if not missing:
+            print(proj, 'nothing to write')
+            continue
+        ok = patch_masked(proj, 'titles', TID, {k: {'booleanValue': False} for k in missing})
+        after = get_doc(proj, 'titles', TID) or {}
+        print(proj, 'WROTE', missing, ok, 'now qrOff=', json.dumps(after.get('qrOff')), 'dlOff=', json.dumps(after.get('dlOff')))
+        left = [k for k in ('qrOff', 'dlOff') if k not in after]
+        print(proj, 'RESULT', 'OK' if not left else 'STILL MISSING ' + ','.join(left))
+
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}

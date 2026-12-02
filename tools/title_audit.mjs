@@ -14,7 +14,7 @@ for (const d of titles) {
   const id = d.name.split('/').pop(); let f = d.fields || {};
   let miss = missingTitleFields(f);
   if (miss.length) {
-    const tid = intField(d, 'tmdbId');
+    const tid = intField(d, 'tmdbId') || (Number(strField(d, 'tmdbId')) || null);   // some docs carry tmdbId as a string
     if (tid) {
       try {
         const sf = await schemaFields(tmdb, strField(d, 'type') === 'series' ? 'tv' : 'movie', tid);

@@ -457,13 +457,20 @@ if MODE == 'prov':
         before = get_doc(proj, 'hub', 'provider_state') or {}
         fb = {k: list(v.values())[0] for k, v in before.items()}
         print(proj, 'BEFORE', json.dumps(fb, ensure_ascii=False))
-        ok = put(proj, 'hub', 'provider_state', {k: {'booleanValue': v} for k, v in want.items()})
+        # a PATCH without an update mask replaces the whole document, so carry every existing key over
+        fields = dict(before)
+        for k, v in want.items():
+            fields[k] = {'booleanValue': v}
+        ok = put(proj, 'hub', 'provider_state', fields)
         after = get_doc(proj, 'hub', 'provider_state') or {}
         fa = {k: list(v.values())[0] for k, v in after.items()}
         print(proj, 'WRITE', ok, 'AFTER', json.dumps(fa, ensure_ascii=False))
         for k, v in want.items():
             if fa.get(k) is not v:
                 bad.append(f'{proj}.{k}={fa.get(k)}')
+        for k, v in fb.items():
+            if k not in want and fa.get(k) != v:
+                bad.append(f'{proj}.{k} lost ({v} -> {fa.get(k)})')
     print('PROV FAILED ' + ','.join(bad) if bad else 'PROV OK')
 
 # ---------- 17) reap: a stage left "running" forever is a dead run, not a live one ----------

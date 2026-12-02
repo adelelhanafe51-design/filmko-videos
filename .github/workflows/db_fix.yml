@@ -19,6 +19,14 @@ on:
         description: "pipeline job id (purgeorphan)"
         type: string
         default: ""
+      tmdbid:
+        description: "tmdb id (tset)"
+        type: string
+        default: ""
+      tmdbname:
+        description: "expected name from tmdb (tset guard)"
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -30,6 +38,8 @@ jobs:
       PURGE: ${{ inputs.purge }}
       TID: ${{ inputs.tid }}
       JOB: ${{ inputs.job }}
+      TMDBID: ${{ inputs.tmdbid }}
+      TMDBNAME: ${{ inputs.tmdbname }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5

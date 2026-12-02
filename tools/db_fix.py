@@ -485,6 +485,33 @@ if MODE == 'tfix':
         left = [k for k in ('qrOff', 'dlOff') if k not in after]
         print(proj, 'RESULT', 'OK' if not left else 'STILL MISSING ' + ','.join(left))
 
+# ---------- 20) tset: give a title its tmdbId, but only when the name matches what TMDb returned ----------
+if MODE == 'tset':
+    TID = os.environ.get('TID') or ''
+    TMB = int(os.environ.get('TMDBID') or 0)
+    GUARD = (os.environ.get('TMDBNAME') or '').strip().lower()
+    if not TID or not TMB:
+        print('tset needs TID and TMDBID')
+    else:
+        for proj in (MAIN, ALT):
+            doc = get_doc(proj, 'titles', TID)
+            if doc is None:
+                print(proj, TID, 'NOT FOUND')
+                continue
+            nm = (doc.get('name') or {}).get('stringValue', '')
+            yr = (doc.get('year') or {}).get('integerValue') or (doc.get('year') or {}).get('stringValue') or ''
+            cur = (doc.get('tmdbId') or {})
+            print(proj, 'name=', json.dumps(nm, ensure_ascii=False), 'year=', yr, 'tmdbId=', json.dumps(cur))
+            if cur:
+                print(proj, 'already has tmdbId, nothing written')
+                continue
+            if GUARD and nm.strip().lower() != GUARD:
+                print(proj, 'NAME MISMATCH: doc says', json.dumps(nm, ensure_ascii=False), 'guard says', json.dumps(GUARD))
+                continue
+            ok = patch_masked(proj, 'titles', TID, {'tmdbId': {'integerValue': str(TMB)}})
+            after = get_doc(proj, 'titles', TID) or {}
+            print(proj, 'WROTE tmdbId', TMB, ok, 'now', json.dumps(after.get('tmdbId')))
+
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}

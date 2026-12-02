@@ -152,6 +152,39 @@ fspatch() { # path jsonfields
   curl -sf -X PATCH "$FS/$1" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$2" >/dev/null
 }
 
+# sealed secrets: secrets/<name> keeps its payload in _c (AES-256-GCM under SEAL_KEY,
+# "1.1." + b64url(iv12+ct+tag16), AAD = the full doc path). secrets_key prints the
+# payload's key field (or priv) and nothing else.
+secrets_key() { # docPath -> the secret value on stdout, diagnostics on stderr
+  node -e '
+const crypto = require("crypto");
+const docPath = process.argv[1];
+let buf = "";
+process.stdin.on("data", (d) => (buf += d)).on("end", () => {
+  let doc = {};
+  try { doc = JSON.parse(buf || "{}"); } catch (e) { console.error("secrets " + docPath + ": unreadable doc"); process.exit(2); }
+  const sealed = (doc.fields && doc.fields._c && doc.fields._c.stringValue) || "";
+  const SEAL = process.env.SEAL_KEY || "";
+  if (!sealed.startsWith("1.1.")) { console.error("secrets " + docPath + ": no sealed payload in _c"); process.exit(2); }
+  if (!SEAL) { console.error("secrets " + docPath + ": SEAL_KEY is not set"); process.exit(3); }
+  const raw = Buffer.from(sealed.slice(4).replace(/-/g, "+").replace(/_/g, "/"), "base64");
+  const iv = raw.subarray(0, 12), tag = raw.subarray(raw.length - 16), ct = raw.subarray(12, raw.length - 16);
+  let pt = null;
+  for (const aad of [docPath, docPath.split("/").pop()]) {
+    try {
+      const d = crypto.createDecipheriv("aes-256-gcm", Buffer.from(SEAL, "base64"), iv);
+      d.setAAD(Buffer.from(aad, "utf8")); d.setAuthTag(tag);
+      pt = JSON.parse(Buffer.concat([d.update(ct), d.final()]).toString("utf8"));
+      break;
+    } catch (e) { pt = null; }
+  }
+  if (!pt) { console.error("secrets " + docPath + ": cannot unseal with this SEAL_KEY"); process.exit(4); }
+  const v = pt.key || pt.priv || "";
+  if (!v) { console.error("secrets " + docPath + ": unsealed but has no key/priv field (has: " + Object.keys(pt).join(",") + ")"); process.exit(5); }
+  process.stdout.write(v);
+});' "$1"
+}
+
 # target doc: titles/$TITLE_ID for movies, or a full DOC_PATH for series episodes
 # (e.g. titles/<titleId>/episodes/s01e003 - then only quality + play/dl links are written)
 # queue mode: DOC_PATH comes from the pjstatus doc written by fetch
@@ -185,6 +218,10 @@ for q in $(printf '%s\n' "${!play[@]}" | sort -n); do
 done
 fields="$(jq -n "${jqargs[@]}" "$jqprog")"
 fspatch "$TARGET_DOC?$mask" "{\"fields\":$fields}"
+# read the doc back so the run log carries the links exactly as the app will see them
+curl -sf -H "Authorization: Bearer $TOKEN" "$FS/$TARGET_DOC" \
+  | jq -c '.fields | with_entries(select(.key|test("^(published|quality|main|name|play|dl)"))) | map_values(.stringValue // .booleanValue)' \
+  | sed 's/^/doc readback: /' || echo "doc readback: FAILED"
 
 # rd (full release date yyyy-MM-dd from TMDb) on movie title docs: only when its
 # year matches the doc's existing year field; absent/mismatch -> leave it out.
@@ -211,17 +248,28 @@ k_b64=""
 if [ -n "$existing_k" ] && [ "$(printf '%s' "$existing_k" | base64 -d 2>/dev/null | wc -c)" = "32" ]; then
   echo "vkeys/$ID: existing k valid (32 bytes) - kept"
 else
-  enc_key_b64="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/secrets/enc" | jq -r '.fields.key.stringValue // empty')"
-  [ -n "$enc_key_b64" ] || { echo "ABORT: secrets/enc private key unreadable - GitHub release untouched"; exit 1; }
-  printf '%s' "$enc_key_b64" | base64 -d > /tmp/enc_priv.der 2>/dev/null
-  openssl pkey -inform DER -in /tmp/enc_priv.der -out /tmp/enc_priv.pem 2>/dev/null
-  chmod 600 /tmp/enc_priv.der /tmp/enc_priv.pem
+  enc_key_b64="$(curl -sf -H "Authorization: Bearer $TOKEN" "$FS/secrets/enc" | secrets_key "secrets/enc")" \
+    || { echo "ABORT: secrets/enc private key unreadable - GitHub release untouched"; exit 1; }
+  printf '%s' "$enc_key_b64" > /tmp/enc_priv.b64
+  if base64 -d /tmp/enc_priv.b64 > /tmp/enc_priv.bin 2>/dev/null && ! grep -qa "BEGIN" /tmp/enc_priv.bin; then
+    openssl pkey -inform DER -in /tmp/enc_priv.bin -out /tmp/enc_priv.pem 2>/dev/null \
+      || { echo "ABORT: secrets/enc key is not a readable RSA private key - GitHub release untouched"; exit 1; }
+  else
+    cp /tmp/enc_priv.b64 /tmp/enc_priv.pem
+  fi
+  chmod 600 /tmp/enc_priv.b64 /tmp/enc_priv.bin /tmp/enc_priv.pem 2>/dev/null || true
+  # the private key must belong to the committed flk-pub.pem, or the wrapped AES key can never open
+  if ! cmp -s <(openssl pkey -pubin -in flk-pub.pem -outform DER 2>/dev/null) \
+              <(openssl pkey -in /tmp/enc_priv.pem -pubout -outform DER 2>/dev/null); then
+    echo "ABORT: secrets/enc private key does not match the committed flk-pub.pem - the AES key cannot be unwrapped; GitHub release untouched"
+    exit 1
+  fi
   if ! base64 -d "$ID.key" 2>/dev/null | openssl pkeyutl -decrypt -inkey /tmp/enc_priv.pem \
       -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out /tmp/raw_key.bin 2>/dev/null; then
-    shred -u /tmp/enc_priv.der /tmp/enc_priv.pem 2>/dev/null || rm -f /tmp/enc_priv.der /tmp/enc_priv.pem
+    shred -u /tmp/enc_priv.b64 /tmp/enc_priv.bin /tmp/enc_priv.pem 2>/dev/null || rm -f /tmp/enc_priv.b64 /tmp/enc_priv.bin /tmp/enc_priv.pem
     echo "ABORT: could not unwrap $ID.key with RSA-OAEP SHA-256 - GitHub release untouched"; exit 1
   fi
-  shred -u /tmp/enc_priv.der /tmp/enc_priv.pem 2>/dev/null || rm -f /tmp/enc_priv.der /tmp/enc_priv.pem
+  shred -u /tmp/enc_priv.b64 /tmp/enc_priv.bin /tmp/enc_priv.pem 2>/dev/null || rm -f /tmp/enc_priv.b64 /tmp/enc_priv.bin /tmp/enc_priv.pem
   [ "$(wc -c < /tmp/raw_key.bin)" = "32" ] || { shred -u /tmp/raw_key.bin 2>/dev/null || rm -f /tmp/raw_key.bin; echo "ABORT: unwrapped key is not 32 bytes - GitHub release untouched"; exit 1; }
   k_b64="$(base64 -w0 /tmp/raw_key.bin)"
   shred -u /tmp/raw_key.bin 2>/dev/null || rm -f /tmp/raw_key.bin

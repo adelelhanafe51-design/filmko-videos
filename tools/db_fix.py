@@ -199,3 +199,20 @@ if MODE == 'prunekeys':
             if call('DELETE', (B % proj) + f'/vkeys/{urllib.parse.quote(k)}')[0] == 200:
                 removed += 1
         print(f'prunekeys {proj}: deleted {removed} of {len(dead)} key records')
+
+# ---------- 7) status: what both databases hold right now ----------
+if MODE == 'status':
+    for proj in (MAIN, ALT):
+        titles = all_docs(proj, 'titles')
+        vm = all_docs(proj, 'vmirrors')
+        vk = all_docs(proj, 'vkeys')
+        ids = set()
+        for f in titles.values():
+            for v in f.values():
+                m2 = RX.match(v.get('stringValue', '') or '')
+                if m2:
+                    ids.add(m2.group(1))
+        q = get_doc(proj, 'titles', 'mx4xms6zxkep')
+        nums = sorted(int((f.get('qn') or {}).get('integerValue') or 0) for f in titles.values() if (f.get('qn') or {}).get('integerValue'))
+        print(f'status {proj}: titles {len(titles)} | vmirrors {len(vm)} | vkeys {len(vk)} | referenced ids {len(ids)} | القصص present: {q is not None}')
+        print(f'status {proj}: numbered {nums}')

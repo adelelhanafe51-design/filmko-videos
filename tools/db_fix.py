@@ -656,6 +656,13 @@ if MODE == 'mfdrop':
                     print('   REFUSED', did, k, '- dropping would leave', len(keep), 'other copy(ies), needs at least 2')
                     continue
                 if real:
+                    # the catalog fill writes vmirrors at the same time: re-read this field and skip the
+                    # doc if its copies changed since the census, so a copy added mid-run is never lost.
+                    now_f = get_doc(proj, 'vmirrors', did) or {}
+                    now_vals = [x.get('stringValue', '') for x in (now_f.get(k) or {}).get('arrayValue', {}).get('values', [])]
+                    if now_vals != vals:
+                        print('   SKIP', did, k, '- copies changed since the census, re-run mfdrop later')
+                        continue
                     st, _ = call('PATCH', (B % proj) + f'/vmirrors/{urllib.parse.quote(did)}?updateMask.fieldPaths={urllib.parse.quote(k)}',
                                  {'fields': {k: {'arrayValue': {'values': [{'stringValue': u} for u in keep]}}}})
                     print('   ', did, k, 'PATCH', st, '- removed', len(mf), 'ref(s), kept', len(keep), 'copies:', ', '.join(sorted({prov(u) for u in keep})))

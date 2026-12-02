@@ -550,6 +550,33 @@ if MODE == 'tpub':
         after = (get_doc(proj, 'titles', TID) or {}).get('published') or {}
         print(proj, TID, 'published', before, '->', after.get('booleanValue'), 'ok', ok)
 
+# ---------- 24) tdel: remove a title doc after showing what depends on it (DRY unless PURGE=1) ----------
+if MODE == 'tdel':
+    TID = os.environ.get('TID') or ''
+    REAL = os.environ.get('PURGE') == '1'
+    for proj in (MAIN, ALT):
+        doc = get_doc(proj, 'titles', TID)
+        if doc is None:
+            print(proj, TID, 'NOT FOUND')
+            continue
+        print(proj, 'title', TID, json.dumps((doc.get('name') or {}).get('stringValue'), ensure_ascii=False),
+              'published', (doc.get('published') or {}).get('booleanValue'), 'fields', len(doc))
+        for cid in ('vmirrors', 'vkeys'):
+            d2 = get_doc(proj, cid, TID)
+            print('   ', cid, 'present' if d2 else 'absent')
+        eps = all_docs(proj, 'titles/%s/episodes' % TID)
+        print('   ', 'episodes', len(eps), sorted(eps)[:6])
+        refs = []
+        for jd, jf in all_docs(proj, 'pjstatus').items():
+            if (jf.get('titleId') or {}).get('stringValue') == TID:
+                refs.append('pjstatus/' + jd)
+        print('   ', 'references', refs[:6], 'total', len(refs))
+        if not REAL:
+            print(proj, 'DRY (set purge=1 to delete)')
+            continue
+        st, _ = call('DELETE', (B % proj) + '/titles/' + urllib.parse.quote(TID))
+        print(proj, 'DELETE', st, 'still there' if get_doc(proj, 'titles', TID) else 'gone')
+
 # ---------- 18) prov: the panel reads hub/provider_state; make it match what the app really serves ----------
 if MODE == 'prov':
     want = {'telegram': True}

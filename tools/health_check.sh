@@ -38,7 +38,7 @@ declare -A prov_cred prov_base prov_status prov_copies
 while IFS='|' read -r p pn pc pb; do
   [ -n "${p:-}" ] || continue
   prov_cred[$pn]="$pc"; prov_base[$pn]="$pb"; prov_status[$pn]="ok"; prov_copies[$pn]=0
-done <<< "${EXT_TARGETS:-}"
+done <<< "$(ext_targets_effective)"
 
 alerts=()   # "level|text"
 add_alert() { alerts+=("$1|$2"); echo "ALERT[$1] $2"; }

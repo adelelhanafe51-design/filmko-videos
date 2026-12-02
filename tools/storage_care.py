@@ -4,12 +4,19 @@
  expiry), compare sizes, rebuild a missing/dead copy on its provider from a surviving copy, and write a capacity report.
  A rebuilt copy is registered in vmirrors ONLY after it is re-downloaded and its SHA-256 equals the source copy's hash.
  Old URLs are never removed unless the replacement passed the hash check. Env: FIREBASE_SA, EXT_TARGETS, GH_TOKEN, REPO.
- Flags: --dry (probe+report only, no uploads/writes), --only <id> (one video id), --hash-sample N (fully hash N copies/run)."""
+ Flags: --dry (probe+report only, no uploads/writes), --only <id> (one video id), --hash-sample N (fully hash N copies/run),
+--drop <provider> (retire a provider: remove its urls from every vmirrors field, refusing any field it would empty)."""
 import re
 import os, sys, json, time, hashlib, subprocess, urllib.request, urllib.parse, urllib.error
 DRY = "--dry" in sys.argv
 ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
 HS = int(sys.argv[sys.argv.index("--hash-sample") + 1]) if "--hash-sample" in sys.argv else 6
+# a retired provider: its urls are stripped from vmirrors (the app tries the first url first, so a
+# provider that answers 401 to a tokenless client was costing every play a failed request)
+DROP = sys.argv[sys.argv.index("--drop") + 1] if "--drop" in sys.argv else ""
+# a --drop run retires a provider; it must not turn into a replication storm on the way (every file
+# suddenly "lacks" the new target), so it reports and rewrites the docs but uploads nothing
+NO_REPAIR = "--no-repair" in sys.argv or bool(DROP)
 REPO = os.environ.get("REPO", "")
 DISABLED = frozenset()  # admin-app disabled provider names; set in main()
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -116,9 +123,12 @@ def disabled_names(t, pid):
         return set()
 def targets(disabled=frozenset()):
     out = {}
-    for line in os.environ.get("EXT_TARGETS", "").splitlines():
+    drop = {x.strip() for x in os.environ.get("EXT_DROP", "").split(",") if x.strip()}
+    lines = os.environ.get("EXT_TARGETS", "").splitlines() + [x for x in os.environ.get("EXT_EXTRA", "").splitlines() if x]
+    for line in lines:
         p = line.split("|")
-        if len(p) >= 4 and p[0] and p[2] and p[3] and p[1] not in disabled: out.setdefault(p[0], (p[1], p[2], p[3]))
+        if len(p) >= 4 and p[0] and p[2] and p[3] and p[1] not in disabled and p[0] not in drop and p[1] not in drop:
+            out.setdefault(p[0], (p[1], p[2], p[3]))
     return out
 def upload(prov, vid, path):
     name, cred, base = targets()[prov]
@@ -149,6 +159,19 @@ def main():
             urls = [x.get("stringValue", "") for x in v.get("arrayValue", {}).get("values", [])]
             urls = [u for u in urls if u]
             if not urls: continue
+            if DROP:
+                keep = [u for u in urls if provider(u) != DROP]
+                if len(keep) != len(urls):
+                    if not keep:
+                        print(vid, fname, "REFUSED: dropping", DROP, "would empty this field - left untouched")
+                        report["drop_refused"] = report.get("drop_refused", 0) + 1
+                    else:
+                        n = len(urls) - len(keep)
+                        print(vid, fname, "drop", DROP, "->", n, "url(s) removed,", len(keep), "left:",
+                              ", ".join(sorted({provider(u) for u in keep})))
+                        report["dropped"] = report.get("dropped", 0) + n
+                        urls = keep
+                        if not DRY: changed = True
             report["files"] += 1
             res = []
             for u in urls:

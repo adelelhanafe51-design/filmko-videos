@@ -10,6 +10,9 @@ on:
       only:
         description: one video id (optional)
         required: false
+      drop:
+        description: retire a provider - strip its urls from every vmirrors field (e.g. gitlab)
+        required: false
   schedule:
     - cron: '17 3 * * *'
 permissions:
@@ -26,6 +29,7 @@ jobs:
       REPO: ${{ github.repository }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
       EXT_TARGETS: ${{ secrets.EXT_TARGETS }}
+      EXT_DROP: gitlab
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -33,7 +37,7 @@ jobs:
           python-version: "3.12"
       - run: python3 -m pip install --quiet pyjwt cryptography huggingface_hub
       - name: probe, renew, rebuild
-        run: python3 tools/storage_care.py ${{ inputs.dry && '--dry' || '' }} ${{ inputs.only && format('--only {0}', inputs.only) || '' }}
+        run: python3 tools/storage_care.py ${{ inputs.dry && '--dry' || '' }} ${{ inputs.only && format('--only {0}', inputs.only) || '' }} ${{ inputs.drop && format('--drop {0}', inputs.drop) || '' }}
       - name: publish capacity report (status release, asset storage-care.json)
         if: always()
         run: |

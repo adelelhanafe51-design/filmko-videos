@@ -1,13 +1,32 @@
 #!/usr/bin/env bash
 # ext_lib.sh - shared external-storage adapter for filmko pipelines.
 # EXT_TARGETS lines: provider|name|credential|base
-#   gitlab    | <PAT>        | https://gitlab.com/api/v4/projects/<pid>/packages/generic
 #   pixeldrain| <api key>    | https://pixeldrain.com/api
 #   hf        | <write token>| <owner>/<dataset-repo>   (public dataset, encrypted blobs only)
+#   kdrive    | <api token>  | <drive_id>
+#
+# gitlab is gone on purpose: it answers 401 to a client with no token, so while it was a target it
+# was the app's FIRST source for every quality and every play paid a failed request before falling
+# through. EXT_DROP names providers to ignore (comma list, matched against both the provider and the
+# name column) so a target can be retired without rewriting the EXT_TARGETS secret; EXT_EXTRA
+# appends target lines (same provider|name|credential|base shape) the secret does not carry.
+ext_targets_effective() { # -> the EXT_TARGETS lines this run may use
+  local line p n drop=" ${EXT_DROP:-} "
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    p="${line%%|*}"; n="$(printf '%s' "$line" | cut -d'|' -f2)"
+    case "$drop" in
+      *" $p "*) echo "ext_targets: dropped provider $p" >&2; continue ;;
+      *" $n "*) echo "ext_targets: dropped target $n ($p)" >&2; continue ;;
+    esac
+    printf '%s\n' "$line"
+  done <<< "${EXT_TARGETS:-}"
+  [ -n "${EXT_EXTRA:-}" ] && printf '%s\n' "$EXT_EXTRA"
+  return 0
+}
 
-ext_public_url() { # provider base filename -> canonical public url for gitlab/hf (pixeldrain: n/a)
+ext_public_url() { # provider base filename -> canonical public url for hf
   case "$1" in
-    gitlab) printf '%s\n' "$2/filmko/$ID/$3" ;;
     hf)     printf '%s\n' "https://huggingface.co/datasets/$2/resolve/main/$3" ;;
   esac
 }
@@ -44,12 +63,6 @@ PYX
 upload_one() { # provider cred base file -> prints public url
   local prov="$1" cred="$2" base="$3" f="$4" resp fid
   case "$prov" in
-    gitlab)
-      local gcode
-      gcode="$(curl -s -o /tmp/gl_resp.txt -w '%{http_code}' --retry 2 --retry-delay 3 -X PUT -H "PRIVATE-TOKEN: $cred" -H 'Content-Type: application/octet-stream' \
-        -T "$f" "$base/filmko/$ID/$(basename "$f")")" || gcode="curl-fail"
-      case "$gcode" in 2*) : ;; *) echo "gitlab upload HTTP $gcode: $(head -c 200 /tmp/gl_resp.txt 2>/dev/null | tr -d '\r\n')" >&2; return 1 ;; esac
-      printf '%s\n' "$base/filmko/$ID/$(basename "$f")" ;;
     pixeldrain)
       resp="$(curl -sf -u ":$cred" -F "file=@$f" "$base/file")" || return 1
       fid="$(printf '%s' "$resp" | jq -r .id)"; [ -n "$fid" ] && [ "$fid" != null ] || return 1

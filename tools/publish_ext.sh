@@ -9,8 +9,11 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ID="${ID:?video id required}"          # e.g. mwznov84f5z
 REPO="${REPO:?owner/repo required}"    # filmko-videos repo
 TAG="v-$ID"
-MIN_COPIES="${MIN_COPIES:-2}"
-# EXT_TARGETS: one per line: provider|name|credential|base (gitlab|pixeldrain|hf)
+MIN_COPIES="${MIN_COPIES:-3}"
+# EXT_TARGETS: one per line: provider|name|credential|base
+#   (pixeldrain|hf|kdrive|pcloud|cloudinary|mediafire)
+# EXT_DROP: providers to ignore even though the secret still lists them (comma list).
+# EXT_EXTRA: extra target lines to append to EXT_TARGETS (same shape).
 # FIREBASE_SA: service account JSON (main project). FIREBASE_PROJECT overrides project id.
 # DRY_RUN=1: do everything except Firestore writes and GitHub deletion.
 
@@ -82,7 +85,7 @@ while IFS='|' read -r tprov tname tcred tbase; do
   if provider_disabled "$tname"; then echo "== target $tname: disabled from the admin app, skipped =="; continue; fi
   run_target "$tprov" "$tname" "$tcred" "$tbase" &
   tpids+=($!); tnames+=("$tname")
-done <<< "${EXT_TARGETS:-}"
+done <<< "$(ext_targets_effective)"
 for pid in "${tpids[@]}"; do wait "$pid" || true; done
 for tname in "${tnames[@]}"; do
   if [ -f "res/$tname.ok" ]; then verified_targets+=("$tname"); target_urls["$tname"]="$(cat "res/$tname.urls")"; fi

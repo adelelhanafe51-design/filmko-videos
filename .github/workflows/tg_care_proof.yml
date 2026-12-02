@@ -1,0 +1,99 @@
+name: tg-full-pass
+# Full pass after the stream copy: what each panel card reads, storage_care over the registered copies,
+# and the publish chain's sealed-secret reader. Read-only except storage_care's own dry-run bookkeeping.
+on:
+  push:
+    branches: [tg-publish]
+    paths:
+      - '.github/workflows/tg_care_proof.yml'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: one video id
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: tg-full-pass
+  cancel-in-progress: false
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
+      ID: ${{ github.event.inputs.only || 'tstwings1927' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: what each panel card reads
+        run: |
+          node --input-type=module -e '
+          import { fsToken, fsClient } from "./tools/fs.mjs";
+          const { token, project } = await fsToken(process.env.FIREBASE_SA);
+          const fs = fsClient(token, project);
+          const id = process.env.ID;
+          const STREAM = "-1006095424937";
+          const vm = await fs.getDoc("vmirrors/" + id);
+          const vk = await fs.getDoc("vkeys/" + id);
+          if (!vm) { console.log("no vmirrors/" + id); process.exit(1); }
+          const f = vm.fields || {};
+          let stream = 0, backup = 0;
+          const rows = [];
+          for (const k of Object.keys(f).sort()) {
+            const vals = (f[k].arrayValue?.values || []).map((x) => x.stringValue || "");
+            const tg = vals.filter((v) => v.startsWith("tg://"));
+            const s = tg.filter((v) => v.startsWith("tg://" + STREAM + "/"));
+            const b = tg.filter((v) => !v.startsWith("tg://" + STREAM + "/"));
+            stream += s.length; backup += b.length;
+            rows.push(`  ${k.padEnd(20)} total=${vals.length} telegram=${tg.length} stream=${s.length} backup=${b.length}` +
+              (b.length ? `  backup-ref=${b[0].slice(0, 46)}...` : "") +
+              (s.length ? `  stream-ref=${s[0].slice(0, 46)}...` : ""));
+          }
+          console.log(rows.join("\n"));
+          console.log(`PANEL: streaming card (Telegram مشاهدة) counts ${stream} ref(s) | backup card (Telegram نسخ) counts ${backup} ref(s)`);
+          const k = vk?.fields?.k?.stringValue || "";
+          console.log("vkeys/" + id + ": " + (k ? "k present" : "NO k"));
+          '
+  care:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      EXT_TARGETS: telegram|tg0|${{ secrets.TG_BOT_TOKEN }}|${{ secrets.TG_CHAT_ID }}
+      CARE_BIG_PROVIDERS: telegram
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet pyjwt cryptography
+      - name: storage_care dry over the registered telegram copies
+        run: python3 tools/storage_care.py --dry --only ${{ github.event.inputs.only || 'tstwings1927' }} --hash-sample 6
+  publish-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      SEAL_KEY: ${{ secrets.SEAL_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: publish_ext reads the sealed secrets/enc
+        run: |
+          set -e
+          out="$(node tools/secret_get.mjs secrets/enc)"
+          echo "$out" | node -e '
+          let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+            const o=JSON.parse(s); const k=o.key||"";
+            console.log("secret_get secrets/enc: fields=" + Object.keys(o).join(",") + " key-length=" + k.length);
+            if (k.length < 500) { console.error("key too short to be an RSA private key"); process.exit(1); }
+            console.log("PUBLISH-CHAIN: sealed secret reader PASS");
+          });'

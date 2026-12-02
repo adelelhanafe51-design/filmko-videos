@@ -264,7 +264,10 @@ jobs:
               # repo's Actions secrets and are used only to dispatch into their own account.
               srepo() { case $(( $1 % 3 )) in 1) [ -n "${SLICE_TOKEN_A:-}" ] && echo "$REPO_A" ;; 2) [ -n "${SLICE_TOKEN_B:-}" ] && echo "$REPO_B" ;; esac; }
               stok() { [ "$1" = "$REPO_A" ] && printf '%s' "${SLICE_TOKEN_A:-}" || printf '%s' "${SLICE_TOKEN_B:-}"; }
-              sdispatch() { local si="$1"; shift; local rp tok; rp="$(srepo "$si")"; if [ -n "$rp" ]; then tok="$(stok "$rp")"; GH_TOKEN="$tok" gh workflow run encode_seg.yml -R "$rp" "$@"; else gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "$@"; fi; }
+              sdispatch() { # local slices must dispatch on this branch: the default branch may not have the test inputs yet
+                local si="$1"; shift; local rp tok; rp="$(srepo "$si")"
+                if [ -n "$rp" ]; then tok="$(stok "$rp")"; GH_TOKEN="$tok" gh workflow run encode_seg.yml -R "$rp" --ref main "$@"
+                else gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" --ref "${GITHUB_REF_NAME:-main}" "$@"; fi; }
               echo "T_SEG_DISPATCH $(date -u +%H:%M:%S) slices=$NSEG len=$SL q=$SEGQ"
               disp=0
               for ((si=0; si<NSEG; si++)); do

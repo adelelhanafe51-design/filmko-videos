@@ -1,4 +1,4 @@
-# filmko-wf: 71
+# filmko-wf: 73
 name: fetch
 run-name: fetch ${{ inputs.id }}
 on:
@@ -25,6 +25,34 @@ on:
       parallel_test:
         description: "1 = force the parallel 1080 encode path (testing only)"
         required: false
+      prio:
+        description: "1 = highest priority (by-name request): take the whole slice fleet for this film"
+        required: false
+      detach:
+        description: "1 = after dispatching the slices this run exits (frees its runner); seg_watch.yml re-runs it once all slices are done"
+        required: false
+      doc_path:
+        description: "Firestore doc to patch (series episode, e.g. titles/<titleId>/episodes/s01e003)"
+        required: false
+      resume:
+        description: "1 = كل الشرائح خلصت: ادمج وانشر من الشرائح المحفوظة بدون تنزيل المصدر (مش محتاج لينك)"
+        required: false
+      addq:
+        description: "1 = ضيف جودة جديدة لإصدار موجود: نفس المفتاح الرئيسي، والجودات الشغالة مانلمسهاش، والمرايا بتتدمج"
+        required: false
+        default: "0"
+      maxq:
+        description: "أقصى جودة تتعمل في التشغيلة (144/240/360/480/720/1080). فاضي = كل الجودات اللي المصدر يدعمها"
+        required: false
+        default: ""
+      replaceq:
+        description: "جودات تتستبدل في إصدار منشور (مثال 720 أو 720,480). فاضي = مفيش استبدال. محتاج addq=1"
+        required: false
+        default: ""
+      durtol:
+        description: "أقل نسبة % مقبولة من المدة اللي المصدر بيقولها (افتراضي 60). أقل من كده = ملف مقطوع"
+        required: false
+        default: "60"
 permissions:
   contents: write
   actions: write
@@ -40,13 +68,23 @@ jobs:
       URL: ${{ inputs.url }}
       IN_URL: ${{ inputs.url }}
       PAR_TEST: ${{ inputs.parallel_test }}
+      PRIO: ${{ inputs.prio }}
+      DETACH: ${{ inputs.detach }}
       VID: ${{ inputs.id }}
       JOB_ID: ${{ inputs.job_id }}
+      DOC_PATH_IN: ${{ inputs.doc_path }}
       ITEM_ID: ${{ inputs.item_id }}
       SEAL_KEY: ${{ secrets.SEAL_KEY }}
+      GH_FLEET_ADMIN: ${{ secrets.GH_FLEET_ADMIN }}
       SOURCES: ${{ inputs.sources }}
       REFERER: ${{ inputs.referer }}
+      RESUME: ${{ inputs.resume }}
+      ADDQ: ${{ inputs.addq }}
+      MAXQ: ${{ inputs.maxq }}
+      DUR_TOL: ${{ inputs.durtol }}
+      REPLACEQ: ${{ inputs.replaceq }}
       FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+      GH_FLEET: ${{ secrets.GH_FLEET }}
       MIRROR_REPOS: ${{ secrets.MIRROR_REPOS }}
       OBJ_ENDPOINT: ${{ secrets.OBJ_ENDPOINT }}
       OBJ_BUCKET: ${{ secrets.OBJ_BUCKET }}
@@ -57,39 +95,131 @@ jobs:
       PIXELDRAIN_KEY: ${{ secrets.PIXELDRAIN_KEY }}
     steps:
       - uses: actions/checkout@v5
+      - name: self-heal (code version)
+        env:
+          SH_INPUTS: ${{ toJSON(github.event.inputs) }}
+        run: |
+          set -u
+          . tools/selfheal.sh
+          selfheal_start fetch.yml
       - name: download and publish
         shell: bash
         run: |
           set -euo pipefail
+          # public repo: keep source links, hosts and referers out of the logs
+          _mask() { while IFS= read -r _m; do [ -n "$_m" ] || continue; echo "::add-mask::$_m"; _h="$(printf '%s' "$_m" | sed -E 's#^[a-z]+://([^/:?]+).*#\1#')"; [ "$_h" != "$_m" ] && echo "::add-mask::$_h"; done; }
+          { printf '%s\n' "${URL:-}"; printf '%s\n' "${SOURCES:-}"; printf '%s\n' "${REFERER:-}"; } | _mask
           # حالة التخزين (من storage_usage.yml): الهدف الممتلئ تقريبًا بيتخطى في الرفع الجديد، والباقي بيكمل
           gh release download status -R "${GITHUB_REPOSITORY}" -p storage-status.json -O /tmp/st.json --clobber >/dev/null 2>&1 || echo '{}' > /tmp/st.json
           isfull() { [ "$(jq -r --arg k "$1" '.targets[$k].full // false' /tmp/st.json 2>/dev/null)" = "true" ]; }
           printf '%s' "$VID" | grep -Eq '^[a-z0-9]+$' || { echo "bad id"; exit 1; }
           ID="$VID"
+          # اللينك اللي بدأنا منه بيتسجل في pjstatus عشان إعادة التعبئة من الفاشلين تبقى ممكنة
+          export SRC_URL="${IN_URL:-}"
+          if [ -n "${URL:-}" ]; then export SRC_URL="$URL"; fi
           # بصمة مبهمة للمعرّف: هي اللي بتظهر في عنوان تشغيلات الشرائح، مش المعرّف ولا الاسم
           TAG="$(printf '%s' "$VID" | sha256sum | cut -c1-10)"
           . tools/pjstatus.sh
+          . tools/park_link.sh
           if [ -z "$URL" ] && [ -n "$JOB_ID" ]; then
-            QL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { pjstatus fetch failed link_dead "مش قادر أقرا اللينك من المهام"; exit 1; }
+            QL="$(node tools/queue_link.mjs "$JOB_ID" "${ITEM_ID:-$VID}")" || { dead_end "cannot read the job link" "مش قادر أقرا اللينك من المهام"; }
             URL="$(printf '%s\n' "$QL" | sed -n 1p)"
             DOC_PATH="$(printf '%s\n' "$QL" | sed -n 2p)"
             export DOC_PATH
           fi
-          [ -n "$URL" ] || { pjstatus fetch failed link_dead "مفيش لينك"; echo "no url"; exit 1; }
+          # حلقة مسلسل: مستند الحلقة جاي من الحارس/المهمة، والنشر بيكتب عليه هو مش على مستند العمل
+          if [ -z "${DOC_PATH:-}" ] && [ -n "${DOC_PATH_IN:-}" ]; then DOC_PATH="$DOC_PATH_IN"; export DOC_PATH; fi
+          [ -n "$URL" ] || [ "${RESUME:-0}" = 1 ] || { dead_end "no url" "مفيش لينك"; }
+          printf '%s\n' "$URL" | _mask
+          # manual link upload (ids not made by a guard): stop if the work is already published, and say so in the Log tab
+          if [ -z "${DOC_PATH:-}" ] && ! printf '%s' "$VID" | grep -q '^ak'; then
+            if _pjs_token; then
+              export PJS_TOK="$_PJS_TOK" PJS_PROJECT="$PJS_PROJECT"
+              if python3 tools/dupcheck.py "$URL" "$VID" >/dev/null 2>&1; then :; else
+                if [ "$?" = "10" ]; then
+                  pjstatus dup ok dup_skipped "موجود عندك — اتخطى التنزيل"
+                  echo "already in the library - download skipped"
+                  exit 0
+                fi
+              fi
+            fi
+          fi
           pjstatus fetch running
           TAG="v-$VID"
-          if gh release view "$TAG" >/dev/null 2>&1; then echo "already published"; exit 0; fi
+          # إصلاح: إصدار v- موجود بس فاضي (0 أصل) كان بيتعامل كـ"already published" فيعلّق العمل للأبد
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            _va="$(gh release view "$TAG" --json assets -q '.assets|length' 2>/dev/null || echo 0)"
+            if [ "${_va:-0}" -gt 0 ]; then
+              if [ "${ADDQ:-0}" = 1 ]; then echo "already published ($_va assets) - addq=1, بنكمل على الإصدار الموجود ومش بنمسح حاجة"; else
+                echo "already published ($_va assets)"; gh release delete "det-$VID" --cleanup-tag -y >/dev/null 2>&1 || true; exit 0; fi
+            fi
+            echo "empty $TAG (0 assets): deleting it and rebuilding from the saved slices"
+            gh release delete "$TAG" --cleanup-tag -y >/dev/null 2>&1 || true
+          fi
+          # استئناف بدون مصدر (Adel 5:00): كل الشرائح خلصت ومفيش لينك صالح → ندمج الشرائح المحفوظة وننشر، من غير تنزيل المصدر
+          RESUMED_PLAN=0; SRC_DUR=0; H=0; W=0; QS=""
+          if [ "${RESUME:-0}" = 1 ]; then
+            if gh release download "det-$VID" -p det.json -O /tmp/detp.json --clobber >/dev/null 2>&1 && [ -s /tmp/detp.json ]; then
+              RESUMED_PLAN=1
+              SRC_DUR=$(( $(jq -r '.sl // 0' /tmp/detp.json) * $(jq -r '.nseg // 0' /tmp/detp.json) ))
+              QS="$(jq -r '.segq // ""' /tmp/detp.json)"
+              echo "resume without source: slices=$(jq -r .nseg /tmp/detp.json) len=$(jq -r .sl /tmp/detp.json) q=$QS dur~${SRC_DUR}s"
+            else
+              echo "resume=1 but no det-$VID plan — falling back to the normal download path"
+            fi
+          fi
+          # استئناف من غير لينك: det.json فيه اللينك مشفّر (p) — بنفكّه بالمفتاح بدل ما نضيع العنوان
+          # لما كل الشرائح تموت أو الأسطول يفشل. من غيره إعادة التشغيل كانت بتفشل "no url".
+          if [ -z "${URL:-}" ] && [ -n "${SEAL_KEY:-}" ] && [ -s /tmp/detp.json ]; then
+            _p="$(jq -r '.p // ""' /tmp/detp.json 2>/dev/null || true)"
+            if [ -n "$_p" ]; then
+              _j="$(printf '%s' "$_p" | openssl enc -d -aes-256-cbc -pbkdf2 -salt -pass env:SEAL_KEY -base64 -A 2>/dev/null || true)"
+              if [ -n "$_j" ]; then
+                URL="$(printf '%s' "$_j" | jq -r '.u // ""')"
+                SOURCES="$(printf '%s' "$_j" | jq -r '.s // ""')"
+                REFERER="$(printf '%s' "$_j" | jq -r '.r // ""')"
+                { printf '%s\n' "${URL:-}"; printf '%s\n' "${SOURCES:-}"; printf '%s\n' "${REFERER:-}"; } | _mask
+                echo "resume: recovered the sealed source link from det.json"
+              fi
+            fi
+          fi
           mkdir -p work
-          sudo apt-get update -qq >/dev/null
-          sudo apt-get install -y -qq ffmpeg aria2 >/dev/null
+          # install only what the runner image does not already have (apt update + install costs ~18 s per run)
+          if ! { command -v ffmpeg && command -v ffprobe && command -v aria2c; } >/dev/null 2>&1; then
+            sudo apt-get update -qq >/dev/null
+            sudo apt-get install -y -qq ffmpeg aria2 >/dev/null
+          fi
           SRC="work/src.bin"
+          # تحقق من إن المصدر كامل قبل أي ترميز أو توزيع شرائح: ملف مقطوع = ffmpeg "Invalid data" وساعة مكن ضايعة.
+          # (1) الحجم لازم يطابق Content-Length لو معروف، (2) ffprobe لازم يقرأ مدة.
+          exp_cl() { local u="$1" cl; cl="$(curl -sIL --max-time 20 --connect-timeout 8 -A "filmko-fetch/1.0" ${REFERER:+-e "$REFERER"} "$u" 2>/dev/null | tr -d '\r' | awk 'BEGIN{IGNORECASE=1}/^content-length:/{v=$2}END{print v}')"; case "$cl" in ''|*[!0-9]*) echo 0 ;; *) echo "$cl" ;; esac; }
+          verify_src() { # $1 = url (optional), $2 = expected duration seconds (0 = skip)
+            local u="${1:-}" need="${2:-0}" sz cl d
+            sz="$(stat -c %s "$SRC" 2>/dev/null || echo 0)"; case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+            [ "$sz" -ge 1048576 ] || { echo "verify: file too small ($sz bytes)"; return 1; }
+            if [ -n "$u" ]; then
+              cl="$(exp_cl "$u")"; case "$cl" in ''|*[!0-9]*) cl=0 ;; esac
+              if [ "$cl" -gt 1048576 ] && [ "$sz" -lt $(( cl * 98 / 100 )) ]; then echo "verify: truncated - got $sz of $cl bytes"; return 1; fi
+            fi
+            # فحص إطارات فعلي: المدة من moov بتفضل صحيحة في ملف مقطوع (faststart)، فبنشوف ffmpeg
+            # يقدر يفك أول إطار وآخر إطار. من غير ده الشريحة بتاخد ملف مقطوع وترجع "Invalid data".
+            if ! ffmpeg -nostdin -v error -i "$SRC" -map 0:v:0 -frames:v 1 -f null - >/dev/null 2>&1; then echo "verify: no decodable frame at the start"; return 1; fi
+            if ! ffmpeg -nostdin -v error -sseof -3 -i "$SRC" -map 0:v:0 -frames:v 1 -f null - >/dev/null 2>&1; then echo "verify: no decodable frame at the end (truncated)"; return 1; fi
+            d="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC" 2>/dev/null | head -n1 | tr -d '\r')"
+            case "$d" in ''|*[!0-9.]*) echo "verify: not a readable video"; return 1 ;; esac
+            if [ "${need:-0}" -gt 0 ]; then awk -v d="$d" -v n="$need" 'BEGIN{ exit (d+2 >= n) ? 0 : 1 }' || { echo "verify: duration $d < needed $need"; return 1; }; fi
+            echo "verify: ok size=$sz dur=$d"
+            return 0
+          }
           vh() { ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$1" 2>/dev/null | head -n1 | tr -d '\r' || true; }
 
           # 2) رابط مباشر لملف: aria2 بعدة اتصالات + استكمال + إعادة محاولة، ومراقبة السرعة.
           #    نلف على كل المصادر (الرابط الأساسي + المرايا): مصدر بطيء أو ميت نسيبه ونكمل على اللي بعده.
           dl_aria() { # $1 = url
             local u="$1" chk
-            for chk in true; do
+            # مضيفات كتير (downet.net) شهادتها منتهية أو سلسلتها ناقصة: aria2 بيفشل فورًا 0B/s.
+            # فبنعيد بلا تحقّق شهادة بدل ما الفيلم يتقفل — نفس اللي curl بيعمله تحت بـ -k.
+            for chk in true false; do
               aria2c -x16 -s16 -k1M -c --max-tries=5 --retry-wait=3 --timeout=30 \
                 --lowest-speed-limit=100K --file-allocation=none --summary-interval=60 \
                 --check-certificate=$chk ${REFERER:+--referer="$REFERER"} \
@@ -98,13 +228,25 @@ jobs:
             done
             return 1
           }
+          # أكوام مابيديش رابط ملف: بيدي صفحة (تحميل أو صفحة العمل) والرابط المباشر جواها بيخلص
+          # بعد دقايق. فبنحلّه هنا لحظة التنزيل نفسها — مش وقت ما الحارس شافه — وبنعيد بمحاولة
+          # جديدة برابط طازج لو الرابط باظ أو الصفحة رجّعت HTML بدل فيديو.
+          . tools/dl.sh
+          akwam_refresh() {
+            if src_is_page "$URL"; then
+              echo "akwam page: resolving a fresh direct link at download time"
+              local f; f="$(src_direct "$URL" "${REFERER:-https://akwam.ss/}")"
+              if [ -n "$f" ]; then echo "fresh link: $(printf '%s' "$f" | cut -c1-90)"; URL="$f"; export SRC_URL="$f"
+              else echo "no fresh link on that page, continuing with the url as given"; fi
+            fi
+          }
           get_http() {
             local u ok=0
             while IFS= read -r u; do
               [ -n "$u" ] || continue
               echo "trying source: $(printf '%s' "$u" | cut -c1-80)"
               rm -f "$SRC"
-              if dl_aria "$u" && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
+              if dl_aria "$u" && verify_src "$u" 0 && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
               echo "source dead/too slow/not a video, trying next"
             done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
             [ "$ok" = 1 ] && return 0
@@ -115,7 +257,15 @@ jobs:
               [ -n "$u" ] || continue
               echo "curl source: $(printf '%s' "$u" | cut -c1-80)"
               rm -f "$SRC"
-              curl -sSL --max-time 3000 --retry 2 -A "filmko-fetch/1.0" ${REFERER:+-e "$REFERER"} -o "$SRC" "$u" || true
+              curl -sSL --max-time 1500 --connect-timeout 20 --speed-limit 102400 --speed-time 90 --retry 2 -A "filmko-fetch/1.0" ${REFERER:+-e "$REFERER"} -o "$SRC" "$u" || true
+              if [ ! -s "$SRC" ] || [ -z "$(vh "$SRC")" ]; then
+                # سيرفرات بتبعت سلسلة شهادات ناقصة (زي dl365s: النطاق شغال بس الـ intermediate مش مبعوت)،
+                # فـ curl بيرفضه. إحنا بننزّل ملف من مصدر اختاره صاحبه، فبنعيد المحاولة بـ -k
+                # بدل ما الفيلم يترفض. لو السيرفر رفض أو الملف مش فيديو، اللي بعده بيمسك.
+                echo "retry without cert verify (incomplete chain on the source host)"
+                rm -f "$SRC"
+                curl -sSLk --max-time 1500 --connect-timeout 20 --speed-limit 102400 --speed-time 90 --retry 2 -A "filmko-fetch/1.0" ${REFERER:+-e "$REFERER"} -o "$SRC" "$u" || true
+              fi
               if [ -s "$SRC" ] && [ -n "$(vh "$SRC")" ]; then ok=1; break; fi
               echo "curl source not a video, trying next"
             done < <(printf '%s\n' "$URL"; printf '%s\n' "${SOURCES:-}")
@@ -134,29 +284,97 @@ jobs:
             mv work/page.* "$SRC"
           }
 
+          if [ "$RESUMED_PLAN" = 1 ]; then
+            echo "T_RESUME_PLAN $(date -u +%H:%M:%S) no source download needed"
+          else
           case "$URL" in
             magnet:*|*.torrent|*.torrent\?*)
               pjstatus fetch failed torrent_dead "روابط التورنت متقفلة — استخدم رابط مباشر"; echo "torrent links are disabled"; exit 1 ;;
-            http://*|https://*) get_http || { pjstatus fetch failed link_dead "اللينك ميت أو السيرفر مش بيرد"; echo "cannot get a video from this link"; exit 1; } ;;
-            *) pjstatus fetch failed link_dead "نوع اللينك ده مش مدعوم"; echo "unsupported link"; exit 1 ;;
+            http://*|https://*)
+              ok=0
+              for try in 1 2 3; do
+                akwam_refresh
+                if get_http; then ok=1; break; fi
+                echo "attempt $try: no video yet, retrying with a fresh link"
+                sleep 5
+              done
+              [ "$ok" = 1 ] || { dead_end "cannot get a video from this link" "اللينك ميت أو السيرفر مش بيرد"; } ;;
+            *) dead_end "unsupported link" "نوع اللينك ده مش مدعوم" ;;
           esac
-          [ -s "$SRC" ] || { pjstatus fetch failed link_dead "اللينك ميت أو السيرفر مش بيرد"; echo "empty download"; exit 1; }
+          [ -s "$SRC" ] || { dead_end "empty download" "اللينك ميت أو السيرفر مش بيرد"; }
+          # ---- حارس الحجم: عدد البايتات اللي نزّلناها مقابل Content-Length المصدر ----
+          # ده اللي بيمسك التنزيل الناقص: الهوست البطيء بيقطع النقل، والملف الناقص بيفضل فيه
+          # هيدر وmoov بيقولوا المدة الكاملة، فالفحوص التانية بتعديه والترميز بيطلع فيديو مقطوع.
+          if [ "${RESUMED_PLAN:-0}" != 1 ] && [ -n "${URL:-}" ]; then
+            _cl="$(exp_cl "$URL" 2>/dev/null || echo 0)"; case "$_cl" in ''|*[!0-9]*) _cl=0 ;; esac
+            # HEAD مبيرجعش طول على مضيفات كتير: بنجيبه من Content-Range بطلب بايت واحد.
+            # من غير البديل ده الحارس بيفشل مفتوح (got 3850240 of 0 bytes = عدّى).
+            if [ "$_cl" = 0 ]; then
+              _cl="$( { curl -sS -r 0-0 --max-time 25 --connect-timeout 8 -A "filmko-fetch/1.0" ${REFERER:+-e "$REFERER"} -o /dev/null -D - "$URL" 2>/dev/null || true; } | tr -d '\r' | awk 'BEGIN{IGNORECASE=1}/^content-range:/{n=split($0,a,"/"); print a[n]}' | head -1 )" || _cl=0
+              case "$_cl" in ''|*[!0-9]*) _cl=0 ;; esac
+              echo "size guard: no Content-Length from HEAD, Content-Range total=$_cl"
+            fi
+            _got="$(stat -c %s "$SRC" 2>/dev/null || echo 0)"
+            if [ "$_cl" -gt 0 ] && [ "$_got" -lt $(( _cl * 98 / 100 )) ]; then
+              echo "SOURCE SIZE GUARD: source says ${_cl} bytes, we got ${_got} - incomplete download, stopping"
+              GUARD_TERMINAL=1; export GUARD_TERMINAL
+              { [ -n "${GITHUB_ENV:-}" ] && echo "GUARD_TERMINAL=1" >> "$GITHUB_ENV"; } 2>/dev/null || true
+              park_hard "$VID" truncated_source || true
+              pjstatus fetch failed truncated_source "التنزيل ناقص ($_got من $_cl بايت) - محتاج مصدر تاني (مش عطل مؤقت)"
+              echo "GUARD_TERMINAL: no retry, nothing deleted, any published copy is untouched"
+              exit 1
+            fi
+            echo "source size guard: ok (got ${_got} of ${_cl} bytes)"
+          fi
+          # ---- حارس الاكتمال: صناديق mp4 نفسها (مش بيعتمد على أي هيدر) ----
+          # ملف مقطوع بتبقى mdat بتقول حجم أكبر من الموجود، حتى لو moov موجود وبيقول المدة الكاملة.
+          if [ "${RESUMED_PLAN:-0}" != 1 ]; then
+            _brc=0; _bx="$(python3 "$GITHUB_WORKSPACE/tools/mp4_boxes.py" "$SRC" 2>&1)" || _brc=$?
+            echo "mp4 boxes: $_bx"
+            if [ "$_brc" = 3 ]; then
+              GUARD_TERMINAL=1; export GUARD_TERMINAL
+              { [ -n "${GITHUB_ENV:-}" ] && echo "GUARD_TERMINAL=1" >> "$GITHUB_ENV"; } 2>/dev/null || true
+              park_hard "$VID" truncated_source || true
+              pjstatus fetch failed truncated_source "الملف مقطوع (صناديق mp4 أكبر من الملف) - محتاج مصدر تاني (مش عطل مؤقت)"
+              echo "GUARD_TERMINAL: no retry, nothing deleted, any published copy is untouched"
+              exit 1
+            fi
+          fi
           H="$(vh "$SRC")"
           case "$H" in ''|*[!0-9]*) pjstatus fetch failed no_video "الملف اللي اتنزّل مش فيديو صالح"; echo "not a video file"; exit 1 ;; esac
           W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC" 2>/dev/null | head -n1 | tr -d '\r' || true)"
           case "$W" in ''|*[!0-9]*) W=0 ;; esac
           echo "source size: ${W}x${H}"
           echo "T_DOWNLOAD_DONE $(date -u +%H:%M:%S) bytes=$(stat -c %s "$SRC")"
+          fi   # نهاية مسار التنزيل (اتخطى في حالة الاستئناف بدون مصدر)
           pjstatus fetch running convert "التحميل خلص، جاري تحويل الجودات"
           # الجودة بتتحسب بالعرض أو الارتفاع (أيهما يحقق المستوى): الأفلام السينمائية عرضها 1920 وارتفاعها أقل من 1080
           # فكانت بتطلع 360 و720 بس. الجودات: 360 / 480 / 720 / 1080 (no 1440 or 4K, by design)
+          if [ "$RESUMED_PLAN" = 1 ]; then
+            echo "qualities (from det plan):$QS"
+          else
           QS=""
-          for pair in 144:256 240:426 360:640 480:854 720:1280 1080:1920; do
+          for pair in 144:256 240:426 360:640 480:854 720:1280 1080:1920 2160:3840; do
             q="${pair%%:*}"; w="${pair##*:}"
             if [ "$H" -ge "$q" ] || [ "$W" -ge $((w - 64)) ]; then QS="$QS $q"; fi
           done
           if [ -z "$QS" ]; then QS="$H"; fi
+          # سقف الجودة (اختياري): لما يتحدد، الجودات الأعلى منه مابتتعملش في التشغيلة دي.
+          # ده اللي بيخلي "ضيف جودة" ممكن: إصدار بيتعمل بحد أقصى 720، وبعدها ADDQ=1 بيضيف 1080 بس.
+          if [ -n "${MAXQ:-}" ]; then
+            case "$MAXQ" in 144|240|360|480|720|1080|2160) ;; *) echo "maxq: قيمة غير معروفة ($MAXQ) - بنكمل من غير سقف"; MAXQ="" ;; esac
+          fi
+          if [ -n "${MAXQ:-}" ]; then
+            capped=""
+            for q in $QS; do
+              if [ "$q" -le "$MAXQ" ]; then capped="$capped $q"; fi
+            done
+            QS="${capped# }"
+            if [ -z "$QS" ]; then QS="$MAXQ"; fi
+            echo "maxq: الجودات محدودة بـ $MAXQ -> $QS"
+          fi
           echo "qualities:$QS"
+          fi
           # فلتر التصغير: للأفلام العريضة بالعرض (يحافظ على النسبة)، وللفيديو الطولي بالارتفاع
           sf() {
             local q="$1" w=0
@@ -170,13 +388,48 @@ jobs:
           # ---- مسار سريع (بيتجرّب الأول، وأي فشل بيرجع للمسار القديم تحت لنفس الجودة) ----
           # (أ) 1080: لو المصدر H.264 8-بت متوافق وبمعدل بت معقول، بنعمل remux بدون إعادة ترميز (الصوت AAC زي الأول)
           # (ب) الجودات الصغيرة (144-480): فك ترميز واحد وكذا خرج في مرة واحدة بدل ما كل جودة تفك المصدر لوحدها
-          SRC_DUR="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC" | head -n1 | cut -d. -f1)"; SRC_DUR="${SRC_DUR:-0}"
+          if [ "$RESUMED_PLAN" != 1 ]; then SRC_DUR="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$SRC" | head -n1 | cut -d. -f1)"; fi; SRC_DUR="${SRC_DUR:-0}"
+          # ---- حارس القطع (المدة): المصدر ساعات بيبدّل الملف بملف مقطوع، والفحوص القديمة بتعديه ----
+          # Content-Length + إطار آخر بيقبلوا الملف القصير لأنه سليم في نفسه (moov بتاعه بيقول 47 ثانية)،
+          # لكن صفحة المصدر بتقول 10 دقايق. المقارنة دي بتلقط الفرق وتمنع النشر.
+          if [ "${RESUMED_PLAN:-0}" != 1 ] && [ -n "${IN_URL:-}" ]; then
+            # set -euo pipefail: أي فشل جوه الpipeline (curl SSL، أو grep ملقاش) كان بيوقف الrun كله بصمت.
+            # الحارس بيقرا صفحة؛ لو الصفحة مش مقروءة أو مفيش سطر مدة، ده مش سبب لوقف العنصر.
+            STATED="$( { curl -sSL --max-time 25 --connect-timeout 8 -A "filmko-fetch/1.0" "$IN_URL" 2>/dev/null || true; } | tr -d '\r' | { grep -oE 'مدة[^<]{0,20}:[[:space:]]*[0-9]+[[:space:]]*دقيقة' || true; } | head -n1 | { grep -oE '[0-9]+' || true; } | head -n1 )" || STATED=""
+            case "$STATED" in ''|*[!0-9]*) STATED=0 ;; esac
+            if [ "$STATED" -gt 0 ] && [ "${SRC_DUR:-0}" -gt 0 ]; then
+              if ! awk -v d="$SRC_DUR" -v s="$(( STATED * 60 ))" -v tol="${DUR_TOL:-60}" 'BEGIN{ exit (d*100 >= s*tol) ? 0 : 1 }'; then
+                echo "DURATION GUARD: المصدر بيقول $STATED دقيقة ($(( STATED * 60 ))s) واللي نزّلناه ${SRC_DUR}s - أقل من ${DUR_TOL:-60}% من المدة: بنوقف ومبننشرش ملف مقطوع"
+                # قرار نهائي مش عطل مؤقت: نفس اللينك هيرجع نفس الملف القصير كل مرة.
+                # بنسجّل السبب "محتاج مصدر تاني"، بنرفع الـid من الطابور، وبنمنع الـself-heal من إعادة التشغيل.
+                GUARD_TERMINAL=1; export GUARD_TERMINAL
+                { [ -n "${GITHUB_ENV:-}" ] && echo "GUARD_TERMINAL=1" >> "$GITHUB_ENV"; } 2>/dev/null || true
+                park_hard "$VID" truncated_source || true
+                pjstatus fetch failed truncated_source "المصدر بيقول $STATED دقيقة واللي نزّلناه ${SRC_DUR}s - محتاج مصدر تاني (مش عطل مؤقت)"
+                echo "GUARD_TERMINAL: no retry, nothing deleted, any published copy is untouched"
+                exit 1
+              fi
+              # أطول من اللي المصدر بيقوله؟ ده معناه إن الصفحة هي اللي غلط، مش الملف: بنطبع تحذير ونكمل.
+              # (الصفحات نفسها بتقول 10 دقايق لملف مدته 7:13، فقاعدة متماثلة كانت هتوقف تنزيلات سليمة.)
+              if awk -v d="$SRC_DUR" -v s="$(( STATED * 60 ))" 'BEGIN{ exit (d*100 > s*125) ? 0 : 1 }'; then
+                echo "duration guard: WARN ours ${SRC_DUR}s is more than 25% longer than the page's ${STATED}m - the page looks wrong, continuing"
+              fi
+              echo "duration guard: ok (source says ${STATED}m, downloaded ${SRC_DUR}s, floor ${DUR_TOL:-60}%)"
+            else
+              echo "duration guard: no stated duration on the source page (stated=$STATED) - this check is skipped for this item"
+            fi
+          fi
           fast_ok() { # $1 = ملف ناتج: مدته قريبة من المصدر (فرق <= 2%)
             local d; d="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null | head -n1 | cut -d. -f1)"; d="${d:-0}"
             [ "$SRC_DUR" -gt 0 ] && [ "$d" -gt 0 ] && [ $(( (d - SRC_DUR) * (d - SRC_DUR) * 2500 )) -le $(( SRC_DUR * SRC_DUR )) ]
           }
           PAR1080=0; FIT1080=0
-          USE_SEG=0; { [ "${SRC_DUR:-0}" -ge 1200 ] || { [ "${PAR_TEST:-}" = 1 ] && [ "${SRC_DUR:-0}" -ge 20 ]; }; } && USE_SEG=1
+          # الفيلم بيتعمل على مكنة واحدة من أوله لآخره. التقسيم التلقائي للأفلام الطويلة اتشال:
+          # كان بيحاول يقطّع ~12 دقيقة وبعدها يرجع للمكنة الواحدة، فكان بيضيع وقت من غير فايدة.
+          USE_SEG=0
+          if [ "${PAR_TEST:-}" = 1 ] && [ "${SRC_DUR:-0}" -ge 20 ]; then USE_SEG=1; fi
+          # resumed after a detached dispatch: always take the slice path (the plan lives in det-<id>)
+          RESUMED=0; if gh release view "det-$VID" >/dev/null 2>&1; then USE_SEG=1; RESUMED=1; fi
           case " $QS " in *" 1080 "*)
             VINFO="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,profile,level,bit_rate -of default=nw=1 "$SRC" 2>/dev/null)"
             vget() { printf '%s\n' "$VINFO" | sed -n "s/^$1=//p" | head -n1; }
@@ -206,34 +459,215 @@ jobs:
               # fair share of the ~20 free concurrent jobs: films fetching right now split 18 slots (each film also holds its own fetch job)
               NF="$(gh run list -R "$GITHUB_REPOSITORY" -w fetch.yml -s in_progress -L 30 --json displayTitle -q '[.[]|select(.displayTitle|test(" mx"))]|length' 2>/dev/null || echo 1)"; case "$NF" in ''|*[!0-9]*) NF=1 ;; esac; [ "$NF" -ge 1 ] || NF=1
               CAP=$(( (19 - NF) / NF )); [ "$CAP" -le 16 ] || CAP=16; [ "$CAP" -ge 2 ] || CAP=2
+              # بالاسم: الفيلم ده لوحده بياخد المكنات كلها، مش نصيبه من الزحمة
+              if [ "${PRIO:-0}" = 1 ]; then CAP=16; echo "priority film: slice cap raised to $CAP"; fi
               echo "films fetching now: $NF, slice cap per film: $CAP"
               [ "$NSEG" -le "$CAP" ] || NSEG="$CAP"; [ "${PAR_TEST:-}" = 1 ] && NSEG=4; [ "$NSEG" -ge 2 ] || NSEG=2
               SL=$(( (SRC_DUR + NSEG - 1) / NSEG ))
               SBR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$SBR" -ge 300000 ] || SBR=300000; [ "$SBR" -le 8000000 ] || SBR=8000000
-              TAGP="part-$VID"; gh release delete "$TAGP" --cleanup-tag -y >/dev/null 2>&1 || true
-              gh release create "$TAGP" -t "$TAGP" -n "temporary: parallel slices (auto-deleted)" >/dev/null
-              echo "T_SEG_DISPATCH $(date -u +%H:%M:%S) slices=$NSEG len=$SL q=$SEGQ"
-              disp=0
-              for ((si=0; si<NSEG; si++)); do
-                sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
-                sargs=(-f id="$VID" -f tag="$TAG" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
+              TAGP="part-$VID"
+              # resumed after a detached dispatch: keep the exact slice plan of the first run
+              if gh release download "det-$VID" -p det.json -O /tmp/det.json --clobber >/dev/null 2>&1 && [ -s /tmp/det.json ]; then
+                NSEG="$(jq -r .nseg /tmp/det.json)"; SL="$(jq -r .sl /tmp/det.json)"; SEGQ="$(jq -r .segq /tmp/det.json)"; SBR="$(jq -r .sbr /tmp/det.json)"
+                echo "resumed plan from detached run: slices=$NSEG len=$SL q=$SEGQ"
+              fi
+              # ---- fleet: extra GitHub accounts from the app's upload tab take slices too (round-robin, failover) ----
+              FLEET_R=("$GITHUB_REPOSITORY"); FLEET_T=("$GH_TOKEN")
+              if [ -n "${FIREBASE_SA:-}" ] && [ -n "${SEAL_KEY:-}" ]; then
+                while IFS='|' read -r fr ft; do
+                  [ -n "$ft" ] || continue
+                  echo "::add-mask::$ft"
+                  [ "${fr,,}" = "${GITHUB_REPOSITORY,,}" ] && continue
+                  c1="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ft" https://api.github.com/user || echo 0)"
+                  c2="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ft" "https://api.github.com/repos/$fr/actions/workflows/encode_seg.yml" || echo 0)"
+                  # حصة كل توكن 5000 طلب/ساعة: توكن خلص بترجع 403 ويكسر الدورة كلها، فبنتخطاه قبل ما يوصل
+                  rem="$(curl -s -H "Authorization: Bearer $ft" https://api.github.com/rate_limit 2>/dev/null | jq -r '.resources.core.remaining // 0' 2>/dev/null || echo 0)"
+                  case "$rem" in ''|*[!0-9]*) rem=0 ;; esac
+                  if [ "$c1" = 200 ] && [ "$c2" = 200 ] && [ "$rem" -ge 200 ]; then FLEET_R+=("$fr"); FLEET_T+=("$ft"); echo "fleet: $fr ready (api left $rem)"
+                  else echo "fleet: $fr skipped (token $c1, workflow $c2, api left $rem)"; fi
+                done < <(node tools/gh_fleet.mjs 2>/dev/null || true)
+              fi
+              ghx() { local i="$1"; shift; GH_TOKEN="${FLEET_T[$i]}" gh "$@"; }
+              LIVE=(); SKIP_DISP=0
+              # استكمال: لو الـrelease المؤقت فيه قطع خلصت فعلاً (done-N.txt)، منمسحهاش ومنعيدش الشغل.
+              PRE="$(for i in "${!FLEET_R[@]}"; do ghx "$i" release view "$TAGP" -R "${FLEET_R[$i]}" --json assets -q '.assets[].name' 2>/dev/null || true; done | sort -u)"
+              PREDONE="$(printf '%s\n' "$PRE" | grep -cE '^done-[0-9]+\.txt$' || true)"; case "$PREDONE" in ''|*[!0-9]*) PREDONE=0 ;; esac
+              if [ "$PREDONE" -ge "$NSEG" ]; then
+                echo "resume: $PREDONE/$NSEG slice(s) already finished in the part release — keeping them, no re-download"
+                for fi_ in "${!FLEET_R[@]}"; do
+                  ghx "$fi_" release view "$TAGP" -R "${FLEET_R[$fi_]}" >/dev/null 2>&1 && LIVE+=("$fi_")
+                done
+                [ "${#LIVE[@]}" -ge 1 ] || LIVE=(0)
+                SKIP_DISP=1
+              fi
+              # لينك مباشر مؤكد قبل أي توزيع شرائح: شريحة من غير لينك = عشرات الوظائف تفشل "no url" وتحرق مكن
+              # (المقيس: 12 شريحة فشلت no url في نفس اللحظة). مفيش لينك = منوزّعش خالص.
+              if [ "$SKIP_DISP" != 1 ]; then
+                # الشرائح بتاخد رابط الصفحة وكل واحدة بتحل لنكها المباشر لحظة التنزيل —
+                # اللينك المباشر بيخلص في دقايق فمينفعش يتورّث لشريحة على حساب تاني (مقيس: 78KB صفحة خطأ).
+                IN_URL="${URL:-}"
+                if src_is_page "${URL:-}"; then
+                  echo "page link: slices resolve their own fresh direct link at download time"
+                  _dl="$(src_direct "$URL" "${REFERER:-https://akwam.ss/}")"
+                  if [ -n "$_dl" ]; then URL="$_dl"; else echo "could not resolve a direct link from the page"; fi
+                fi
+                if [ -z "${IN_URL:-}" ]; then
+                  echo "no direct link available: refusing to dispatch slices (they would fail no-url)"
+                  pjstatus fetch failed link_dead "مفيش لينك مباشر للشرائح"
+                  exit 1
+                fi
+                printf '%s\n' "$URL" | _mask
+              fi
+              for fi_ in "${!FLEET_R[@]}"; do
+                [ "$SKIP_DISP" = 1 ] && break
+                # detached films: keep the main repo's runners free for merge/publish, slices go to the fleet accounts only
+                if [ "${DETACH:-0}" = 1 ] && [ "$fi_" = 0 ] && [ "${#FLEET_R[@]}" -ge 3 ]; then echo "fleet: main repo kept free for merge/publish (no slices here)"; continue; fi
+                # keep a part release from an earlier attempt: finished slices (done-N.txt) are never redone
+                if ghx "$fi_" release view "$TAGP" -R "${FLEET_R[$fi_]}" >/dev/null 2>&1; then LIVE+=("$fi_"); echo "fleet: account #$fi_ keeps its part release (finished slices are reused)"; continue; fi
+                ghx "$fi_" release delete "$TAGP" -R "${FLEET_R[$fi_]}" --cleanup-tag -y >/dev/null 2>&1 || true
+                if ghx "$fi_" release create "$TAGP" -R "${FLEET_R[$fi_]}" -t "$TAGP" -n "temporary: parallel slices (auto-deleted)" >/dev/null 2>&1; then LIVE+=("$fi_"); else echo "fleet: account #$fi_ could not open a slice release, skipped"; fi
+              done
+              [ "${#LIVE[@]}" -ge 1 ] || { echo "no usable account for slices"; LIVE=(0); ghx 0 release create "$TAGP" -t "$TAGP" -n "temporary" >/dev/null 2>&1 || true; }
+              NACC=${#LIVE[@]}
+              echo "fleet accounts in use: $NACC"
+              # Adel 17:04: فيلمين بالتوازي كحد أقصى — لو فيه فيلمين عليهم شرائح شغالة، الفيلم ده يستنى دوره (seg_watch بيشغله لما يجي دوره)
+              _lf=""; _livemine=""
+              for a_ in "${LIVE[@]}"; do _o_="$(ghx "$a_" run list -R "${FLEET_R[$a_]}" -w encode_seg.yml -L 100 --json status,displayTitle -q '[.[]|select(.status!="completed")|(.displayTitle//"")]|.[]' 2>/dev/null || true)"; _lf+="$_o_"$'\n'; _livemine+="$_o_"$'\n'; done
+              LIVEF="$(printf '%s\n' "$_lf" | awk -v v="$VID" '{f=$0; sub("^encode-seg ","",f); sub(" [0-9]+$","",f); sub("^v-","",f)} f!=v && !seen[f]++ {n++} END{print n+0}')"
+              DEFER=0; [ "$LIVEF" -ge 4 ] && DEFER=1   # خطوة واحدة لتحت: 4 أفلام (المصدر بيقطع الاتصال لما أفلام كتير تسحب مع بعض)
+              echo "films with live slices: $LIVEF (this film excluded), defer=$DEFER"
+              SLICE_ACC=()
+              assets_all() { for i in "${LIVE[@]}"; do ghx "$i" release view "$TAGP" -R "${FLEET_R[$i]}" --json assets -q '.assets[].name' 2>/dev/null; done | sort -u; }
+              VIRT=()
+              # حمل كل حساب مرة واحدة قبل توزيع الشرائح (بدل استعلام لكل شريحة: 12 شريحة × 4 حسابات = 48 طلب لكل فيلم)
+              LOADF=()
+              for ((a=0; a<NACC; a++)); do
+                idx="${LIVE[$a]}"
+                n="$(ghx "$idx" run list -R "${FLEET_R[$idx]}" -w encode_seg.yml -L 100 --json status -q '[.[]|select(.status!="completed")]|length' 2>/dev/null || echo 0)"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+                if [ "${FLEET_R[$idx],,}" = "${GITHUB_REPOSITORY,,}" ]; then
+                  f="$(ghx "$idx" run list -R "${FLEET_R[$idx]}" -w fetch.yml -L 100 --json status -q '[.[]|select(.status!="completed")]|length' 2>/dev/null || echo 0)"; case "$f" in ''|*[!0-9]*) f=0 ;; esac
+                  n=$((n+f))
+                fi
+                LOADF[$a]=$n
+              done
+              pick_least() { # least-loaded live account under the 3-slice cap; sets PICK (-1 = every account at the cap)
+                local a n bl=999999
+                PICK=-1
+                for ((a=0; a<NACC; a++)); do
+                  n=$(( ${LOADF[$a]:-0} + ${VIRT[$a]:-0} ))
+                  [ "$n" -ge 10 ] && continue   # خطوة واحدة لتحت: 10 لكل حساب
+                  if [ "$n" -lt "$bl" ]; then bl=$n; PICK=$a; fi
+                done
+                VIRT[$PICK]=$(( ${VIRT[$PICK]:-0} + 1 ))
+                LOADF[$PICK]=$(( ${LOADF[$PICK]:-0} + 1 ))
+              }
+              all_at_cap() { local a; for ((a=0; a<NACC; a++)); do [ $(( ${LOADF[$a]:-0} + ${VIRT[$a]:-0} )) -ge 10 ] || return 1; done; return 0; }
+              disp_slice() { # $1 = slice index; tries the least-loaded account first, then the others
+                local si="$1" k a pref
+                if [ -n "${2:-}" ]; then pref="$2"; else pick_least; pref="$PICK"; fi
+                case "$pref" in ''|-1) return 1 ;; esac   # كل الحسابات على السقف: مفيش إرسال
+                local sl="$SL"; [ "$si" -eq $((NSEG-1)) ] && sl=0
+                local sargs=(-f id="$VID" -f tag="$TAG" -f idx="$si" -f start="$((si*SL))" -f len="$sl" -f qualities="$SEGQ" -f bitrate1080="$SBR" -f referer="${REFERER:-}")
                 if [ -n "${IN_URL:-}" ]; then sargs+=(-f url="$IN_URL"); else sargs+=(-f job_id="${JOB_ID:-}" -f item_id="${ITEM_ID:-$VID}"); fi
                 [ -n "${SOURCES:-}" ] && sargs+=(-f sources="$SOURCES")
-                gh workflow run encode_seg.yml -R "$GITHUB_REPOSITORY" "${sargs[@]}" && disp=$((disp+1)) || echo "slice $si dispatch failed"
-              done
+                for ((k=0; k<NACC; k++)); do
+                  a=$(( (pref + k) % NACC ))
+                  if ghx "${LIVE[$a]}" workflow run encode_seg.yml -R "${FLEET_R[${LIVE[$a]}]}" "${sargs[@]}" >/dev/null 2>&1; then SLICE_ACC[$si]=$a; echo "  slice $si -> account #${LIVE[$a]}"; return 0; fi
+                  echo "  slice $si dispatch failed on account #${LIVE[$a]}, trying the next"
+                done
+                return 1
+              }
+              echo "T_SEG_DISPATCH $(date -u +%H:%M:%S) slices=$NSEG len=$SL q=$SEGQ"
+              seg_try=(); seg_dt=(); for ((si=0; si<NSEG; si++)); do seg_try[$si]=0; seg_dt[$si]=0; done
+              disp=0
+              if [ "$SKIP_DISP" = 1 ]; then disp=$NSEG; echo "resume: skipping slice dispatch, all slices already done"
+              else
+                HAVE0="$(assets_all)"
+                # slice cap: at most SEGCAP encode-seg runs (all films, all accounts) at once, because every slice pulls
+                # the source file and the source host cuts connections when too many films hit it together.
+                # A detached run leaves the rest to seg_watch, which dispatches them as slots free up.
+                # السقف بيتكبر لوحده مع عدد الحسابات (كل حساب ~20 تشغيلة متزامنة) - أمر عادل 6:05
+                SEGCAP="${SEGCAP:-$(( ${#FLEET_R[@]} * 20 ))}"; [ "$SEGCAP" -lt 8 ] && SEGCAP=8; ACT=0
+                # السقف بيتحسب على الشغال فعلاً (in_progress) مش على الـqueued: الـqueued مش واخد runner،
+                # وكان بيعدّها فالسقف يتعدّى (93 "active" والحقيقة 19 شغال) والشغل الجديد مايتوزعش خالص.
+                if [ "${DETACH:-0}" = 1 ]; then for a_ in "${LIVE[@]}"; do n_="$(ghx "$a_" run list -R "${FLEET_R[$a_]}" -w encode_seg.yml -L 100 --json status -q '[.[]|select(.status=="in_progress")]|length' 2>/dev/null || echo 0)"; case "$n_" in ''|*[!0-9]*) n_=0 ;; esac; ACT=$((ACT+n_)); done; fi
+                for ((si=0; si<NSEG; si++)); do
+                  if printf '%s\n' "$HAVE0" | grep -qx "done-$si.txt"; then echo "  slice $si already finished, not re-dispatched"; disp=$((disp+1)); seg_dt[$si]=$(date +%s)
+                  elif printf '%s\n' "$_livemine" | grep -qE "encode-seg (v-)?$VID $si$"; then echo "  slice $si already has a live run, not re-dispatched"; disp=$((disp+1)); seg_dt[$si]=0
+                  elif [ "$DEFER" = 1 ]; then echo "  slice $si left for seg_watch (6 films already in flight)"; disp=$((disp+1)); seg_dt[$si]=0
+                  elif all_at_cap; then echo "  slice $si left for seg_watch (20 per-account cap reached)"; disp=$((disp+1)); seg_dt[$si]=0
+                  elif [ "${DETACH:-0}" = 1 ] && [ "$ACT" -ge "$SEGCAP" ]; then echo "  slice $si left for seg_watch (slice cap $SEGCAP, $ACT active)"; disp=$((disp+1)); seg_dt[$si]=0
+                  elif disp_slice "$si"; then disp=$((disp+1)); seg_dt[$si]=$(date +%s); ACT=$((ACT+1))
+                  else echo "slice $si dispatch failed everywhere"; fi
+                done
+              fi
               segok=0
+              seg_dispatch() { VIRT=(); disp_slice "$1"; }
+              if [ "${DETACH:-0}" = 1 ] && [ "$SKIP_DISP" != 1 ] && [ "$disp" -eq "$NSEG" ] && [ -n "${SEAL_KEY:-}" ]; then
+                PENC="$(jq -nc --arg u "${URL:-}" --arg s "${SOURCES:-}" --arg r "${REFERER:-}" '{u:$u,s:$s,r:$r}' | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:SEAL_KEY -base64 -A)"   # URL المحلول مش IN_URL
+                jq -n --arg p "$PENC" --arg id "$VID" --arg job "${JOB_ID:-}" --arg item "${ITEM_ID:-}" --arg doc "${DOC_PATH_IN:-}" --arg prio "${PRIO:-}" --arg segq "$SEGQ" --argjson nseg "$NSEG" --argjson sl "$SL" --argjson sbr "$SBR" --argjson nacc "$NACC" '{nacc:$nacc,p:$p,id:$id,job_id:$job,item_id:$item,doc_path:$doc,prio:$prio,segq:$segq,nseg:$nseg,sl:$sl,sbr:$sbr}' > /tmp/det.json
+                gh release delete "det-$VID" --cleanup-tag -y >/dev/null 2>&1 || true
+                if gh release create "det-$VID" -t "det-$VID" -n "temporary: detached fetch (auto-deleted)" >/dev/null 2>&1 && gh release upload "det-$VID" /tmp/det.json --clobber >/dev/null 2>&1; then
+                  echo "T_DETACHED $(date -u +%H:%M:%S) slices=$NSEG"
+                  gh workflow run seg_watch.yml -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || true
+                  exit 0
+                fi
+                echo "detach marker failed, staying attached"
+              fi
               if [ "$disp" -eq "$NSEG" ]; then
+                # failover: a slice that dies or hangs is re-dispatched on another account instead of
+                # killing the film; finished slices are never redone (done-<i>.txt stays in the part release).
+                # A slice is re-dispatched only when it has no run at all, its newest run ended without a
+                # done file, or that run has been running longer than SLOW seconds (a hung runner).
+                # متعلقة = عدّت الأقل بين 3 دقايق و2.5 ضعف طول الشريحة (أسوأ حالة مقبولة: 5-6 دقايق)
+                SLOW=$(( SL * 5 / 2 )); [ "$SLOW" -gt 600 ] && SLOW=600; [ "$SLOW" -lt 300 ] && SLOW=300   # Adel 03:35: الشريحة بتاخد 5-6 دقايق، فسقف 3 دقايق كان بيلغي كل شريحة قبل ما تخلص (مقيس: 21 تشغيلة ملغاة لفيديو واحد)
+                GAP=45; MAXTRY=4
                 w0=$(date +%s)
-                while [ $(( $(date +%s) - w0 )) -lt 3000 ]; do
-                  nd="$(gh release view "$TAGP" --json assets -q '[.assets[].name|select(test("^done-[0-9]+\\.txt$"))]|length' 2>/dev/null || echo 0)"
-                  [ "${nd:-0}" -ge "$NSEG" ] && { segok=1; break; }
-                  if gh run list -R "$GITHUB_REPOSITORY" -w encode_seg.yml -L 40 --json displayTitle,conclusion -q '.[]|select(.displayTitle|test("encode-seg '"$TAG"' "))|.conclusion' 2>/dev/null | grep -qx failure; then echo "a slice run failed"; break; fi
-                  sleep 15
+                while [ $(( $(date +%s) - w0 )) -lt 480 ]; do   # 8 دقايق: كل فيلم بيفضل ماسك مقعد طول نافذة الانتظار ومع 15 فيلم في الطريق بيمنعوا التشفير (مقيس 4:09)   # 20 min بدل 50: التشغيلات الطويلة كانت بتقعد ماسكة مقاعد الحساب وتمنع encode-seg (مقيس: 16 تشغيل fetch عالق في 20 مقعد)
+                  have="$(assets_all)"
+                  nd="$(printf '%s\n' "$have" | grep -cE '^done-[0-9]+\.txt$' || true)"; case "$nd" in ''|*[!0-9]*) nd=0 ;; esac
+                  [ "$nd" -ge "$NSEG" ] && { segok=1; break; }
+                  now=$(date +%s)
+                  RUNS=""
+                  for i in "${LIVE[@]}"; do
+                    RUNS+="$(ghx "$i" run list -R "${FLEET_R[$i]}" -w encode_seg.yml -L 60 --json databaseId,displayTitle,status,createdAt,startedAt -q '.[]|select(.displayTitle|test("encode-seg '"$TAG"' "))|"\(.displayTitle|split(" ")|last) \(.status) \((if ((.startedAt//"")=="") then .createdAt else .startedAt end)|fromdateiso8601) \(.databaseId)"' 2>/dev/null || true)"$'\n'
+                  done
+                  for ((si=0; si<NSEG; si++)); do
+                    printf '%s\n' "$have" | grep -qx "done-$si.txt" && continue
+                    [ "$DEFER" = 1 ] && continue
+                    all_at_cap && continue
+                    [ "${seg_try[$si]:-0}" -ge "$MAXTRY" ] && continue
+                    [ $(( now - ${seg_dt[$si]:-0} )) -lt "$GAP" ] && continue
+                    info="$(printf '%s\n' "$RUNS" | awk -v k="$si" 'NF && $1==k' | sort -k3 -n | tail -1)"
+                    st=""
+                    if [ -n "$info" ]; then st="$(printf '%s' "$info" | awk '{print $2}')"; fi
+                    # أي تشغيلة للشريحة دي شغالة أكتر من SLOW ثانية (من لحظة بدء التشغيل، مش من الطابور) = متعلقة (الـconcurrency جروب بيمنع الجديدة
+                    # من إنها تبدأ لحد ما القديمة تتشال) → بنلغيها كلها، مش الأحدث بس.
+                    stale="$(printf '%s\n' "$RUNS" | awk -v k="$si" -v now="$now" -v slow="$SLOW" 'NF && $1==k && (($2=="in_progress" && (now-$3)>slow) || ($2 ~ /^(queued|pending|requested|waiting)$/ && (now-$3)>5400)) {print $4}')"
+                    newest_stale=0
+                    if [ -n "$stale" ] && [ -n "$info" ]; then
+                      case " $stale " in *" $(printf '%s' "$info" | awk '{print $4}') "*) newest_stale=1 ;; esac
+                    fi
+                    if [ -n "$stale" ]; then
+                      for rid in $stale; do
+                        echo "slice $si: cancelling hung run $rid"
+                        for i in "${LIVE[@]}"; do ghx "$i" run cancel "$rid" -R "${FLEET_R[$i]}" >/dev/null 2>&1 || true; done
+                      done
+                      seg_dt[$si]=$now; sleep 5
+                    fi
+                    case "$st" in
+                      in_progress|queued|pending|requested|waiting) [ "$newest_stale" = 0 ] && continue ;;
+                    esac
+                    seg_try[$si]=$(( ${seg_try[$si]:-0} + 1 )); seg_dt[$si]=$now
+                    if seg_dispatch "$si"; then echo "slice $si re-dispatched (try ${seg_try[$si]}, was ${st:-no run})"
+                    else echo "slice $si re-dispatch failed everywhere (try ${seg_try[$si]})"; fi
+                  done
+                  sleep 60   # was 15: 12 coordinators x ~6 API calls per round used up the fleet tokens' 5000/h (403 on every fleet call)
                 done
               fi
               if [ "$segok" = 1 ]; then
                 mkdir -p work/segs
-                gh release download "$TAGP" -p 'seg-*.mp4' -D work/segs --clobber && echo "T_SEG_COLLECTED $(date -u +%H:%M:%S)" || segok=0
+                for i in "${LIVE[@]}"; do ghx "$i" release download "$TAGP" -R "${FLEET_R[$i]}" -p 'seg-*.mp4' -D work/segs --clobber >/dev/null 2>&1 || echo "download from account #$i had nothing or failed"; done; echo "T_SEG_COLLECTED $(date -u +%H:%M:%S)"
               fi
               if [ "$segok" = 1 ]; then
                 mq() { # join one quality (parallel per quality)
@@ -247,35 +681,97 @@ jobs:
                 for pid in "${mpids[@]}"; do wait "$pid" || segok=0; done
               fi
               rm -rf work/segs
-              gh release delete "$TAGP" --cleanup-tag -y >/dev/null 2>&1 || true
-              if [ "$segok" != 1 ]; then echo "segment path failed, falling back to the single-runner path"; for q in $SEGQ; do rm -f "work/$VID-$q.mp4"; done; else echo "segment path ok: $SEGQ"; SEGDONE=1; fi
+              # لو مسار الشرائح فشل: نلغي أي شريحة لسه شغالة قبل ما نمسح release الشرائح،
+              # وإلا الشريحة بتفضل تحاول ترفع 5 مرات على release متمسوح وتفشل = دقائق مكن ضايعة.
+              # Adel 16:00: ممنوع مسح إصدار الشرائح المؤقت وفيه شريحة لسه بتشتغل — الشريحة بتخلص ترميز بعد ~18 دقيقة
+              # وبعدها كل رفع يرجع 404 لأن الإصدار اتمسح = شغل ضايع وحلقة بتعلق (حصل مع ak8b414a0f9es01e001 و ak14a2cd960ds01e001).
+              slice_live_runs() {
+                for i in "${LIVE[@]}"; do
+                  ghx "$i" run list -R "${FLEET_R[$i]}" -L 100 --json status,displayTitle,databaseId \
+                    -q "[.[]|select(.displayTitle|contains(\"$VID\"))|select(.status!=\"completed\")|.databaseId]" 2>/dev/null || true
+                done | sort -u
+              }
+              if [ "$segok" != 1 ]; then
+                # إلغاء كل شريحة حية (مش بس اللي في RUNS) قبل أي مسح
+                for rid in $(slice_live_runs); do
+                  for i in "${LIVE[@]}"; do ghx "$i" run cancel "$rid" -R "${FLEET_R[$i]}" >/dev/null 2>&1 || true; done
+                  echo "cancelled live slice run $rid (slice path abandoned)"
+                done
+                for _try in 1 2 3 4 5 6 7 8; do
+                  _live_n=$(slice_live_runs | wc -l)
+                  [ "${_live_n:-0}" -eq 0 ] && break
+                  echo "waiting for $_live_n slice run(s) to stop before deleting $TAGP (try $_try)"
+                  sleep 15
+                done
+              fi
+              _live_n=$(slice_live_runs | wc -l)
+              if [ "${_live_n:-0}" -eq 0 ]; then
+                for i in "${LIVE[@]}"; do ghx "$i" release delete "$TAGP" -R "${FLEET_R[$i]}" --cleanup-tag -y >/dev/null 2>&1 || true; done
+              else
+                echo "kept $TAGP: $_live_n slice run(s) still alive (never delete a release under a running upload)"
+              fi
+              echo "slices per account: $(for si in "${!SLICE_ACC[@]}"; do echo "${FLEET_R[${LIVE[${SLICE_ACC[$si]}]}]}"; done | sort | uniq -c | tr '\n' ' ')"
+              if [ "$segok" != 1 ]; then
+                echo "segment path failed, falling back to the single-runner path"; for q in $SEGQ; do rm -f "work/$VID-$q.mp4"; done
+                # استئناف بدون مصدر: مفيش src.bin أصلًا، فمحاولة الترميز على runner واحد هتفشل بحتة
+                if [ "${RESUMED_PLAN:-0}" = 1 ] && [ ! -s "$SRC" ]; then
+                  echo "resume without source: slice dispatch failed (capacity / rate limit / disabled workflow) - nothing to encode on this runner"
+                  pjstatus fetch failed seg_capacity "الشرائح مش اتوزعت (حد المكن أو ليميت API) — إعادة محاولة في الدورة الجاية"
+                  exit 1
+                fi
+              else echo "segment path ok: $SEGQ"; SEGDONE=1; fi
             fi
           fi
           SMALL=""; for q in $QS; do case "$q" in 144|240|360|480|720) SMALL="$SMALL $q" ;; esac; done
-          NS=$(echo $SMALL | wc -w)
-          if [ "$NS" -ge 2 ] && [ "${SEGDONE:-0}" != 1 ]; then
-            FC="[0:v:0]split=$NS"; i=0; for q in $SMALL; do FC="$FC[s$i]"; i=$((i+1)); done; FC="$FC"
-            i=0; ARGS=(); for q in $SMALL; do FC="$FC;[s$i]$(sf "$q")[v$i]"; ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.mp4"); i=$((i+1)); done
-            echo "fast path: one decode for:$SMALL"
-            if ffmpeg -nostdin -loglevel error -y -i work/src.bin -filter_complex "$FC" "${ARGS[@]}"; then
-              for q in $SMALL; do fast_ok "work/$VID-$q.mp4" || { echo "quality $q mismatch, will re-encode"; rm -f "work/$VID-$q.mp4"; }; done
-            else echo "single-pass failed, falling back to per-quality encode"; for q in $SMALL; do rm -f "work/$VID-$q.mp4"; done; fi
+          # ---- قاعدة عامة: أي جودة بنفس دقة الأصل تتنقل (copy) مش تتعاد ترميزها ----
+          # المصدر بيترفع زي ما هو، والجودات الأصغر بتتعمل من النسخة المتنقولة مش من الأصل.
+          # مش مربوطة بـ1080: بتتحسب من دقة الأصل نفسه على أي دقة.
+          SRC_ENC="work/src.bin"; NATIVE_Q=""
+          if [ "$RESUMED_PLAN" != 1 ] && [ -s "$SRC" ]; then
+            _vi="$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,profile,level,bit_rate -of default=nw=1 "$SRC" 2>/dev/null || true)"
+            _vc="$(printf '%s\n' "$_vi" | awk -F= '/^codec_name=/{print $2; exit}')"
+            _vp="$(printf '%s\n' "$_vi" | awk -F= '/^pix_fmt=/{print $2; exit}')"
+            _vpr="$(printf '%s\n' "$_vi" | awk -F= '/^profile=/{print $2; exit}')"
+            _vl="$(printf '%s\n' "$_vi" | awk -F= '/^level=/{print $2; exit}')"
+            _vb="$(printf '%s\n' "$_vi" | awk -F= '/^bit_rate=/{print $2; exit}')"
+            case "$_vb" in ''|*[!0-9]*) _vb=99999999 ;; esac
+            case "$_vl" in ''|*[!0-9]*) _vl=99 ;; esac
+            for q in $SMALL; do [ "$(sf "$q")" = "scale=-2:-2" ] && NATIVE_Q="$q"; done
+            _ok=0
+            if [ -n "$NATIVE_Q" ] && [ "$_vc" = "h264" ] && [ "$_vp" = "yuv420p" ] && [ "$_vl" -le 42 ] && [ "$_vb" -le 9000000 ]; then
+              case "$_vpr" in "High"|"Main"|"Baseline"|"Constrained Baseline") _ok=1 ;; esac
+            fi
+            if [ "$_ok" = 1 ]; then
+              echo "native remux: quality $NATIVE_Q is the source resolution (${W}x${H}, $_vc $_vpr L$_vl ${_vb}bps) - copying the source stream, not re-encoding it"
+              if ffmpeg -nostdin -loglevel error -y -i "$SRC" -map 0:v:0 -map 0:a:0? -sn -c:v copy -c:a copy -movflags +faststart "work/$VID-$NATIVE_Q.mp4" 2>/dev/null && fast_ok "work/$VID-$NATIVE_Q.mp4"; then
+                SRC_ENC="work/$VID-$NATIVE_Q.mp4"
+                _new=""; for q in $SMALL; do [ "$q" = "$NATIVE_Q" ] || _new="$_new $q"; done; SMALL="${_new# }"
+                echo "native remux ok: $NATIVE_Q copied; smaller qualities will be encoded from it: $SMALL"
+              else
+                echo "native remux failed or duration mismatch - falling back to encoding every quality"
+                rm -f "work/$VID-$NATIVE_Q.mp4"
+              fi
+            else
+              echo "native remux not applicable (native=${NATIVE_Q:-none} codec=${_vc:-?} pix=${_vp:-?} profile=${_vpr:-?} level=${_vl} bitrate=${_vb})"
+            fi
           fi
-          for q in $QS; do
-            [ "$q" = 1080 ] && [ "${PAR1080:-0}" = 1 ] && continue
+          NS=$(echo $SMALL | wc -w)
+          encq() {
+            local q="$1" out S DUR BR
+            [ "$q" = 1080 ] && [ "${PAR1080:-0}" = 1 ] && return 0
             out="work/$VID-$q.mp4"
             if [ -s "$out" ]; then echo "$q already produced (fast path)"
             elif [ "$q" = "1080" ] && [ "${FIT1080:-0}" = 1 ] && [ "${SRC_DUR:-0}" -gt 0 ]; then
               BR=$(( (1850000000 * 8 / SRC_DUR) - 160000 )); [ "$BR" -ge 300000 ] || BR=300000; [ "$BR" -le 8000000 ] || BR=8000000
-              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
-                || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
+              ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -vf "$(sf "$q")" -c:v libx264 -preset veryfast -b:v "$BR" -maxrate "$BR" -bufsize "$((BR*2))" -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+                || { echo "quality $q failed, skipped"; rm -f "$out"; touch "work/.failed-$q"; return 0; }
             elif [ "$q" = "2160" ]; then
-              ffmpeg -nostdin -loglevel error -y -i work/src.bin -c:v copy -c:a aac -b:a 160k -movflags +faststart "$out" \
-                || ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
-                || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
+              ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -c:v copy -c:a aac -b:a 160k -movflags +faststart "$out" \
+                || ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+                || { echo "quality $q failed, skipped"; rm -f "$out"; touch "work/.failed-$q"; return 0; }
             else
-              ffmpeg -nostdin -loglevel error -y -i work/src.bin -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
-                || { echo "quality $q failed, skipped"; rm -f "$out"; continue; }
+              ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -vf "$(sf "$q")" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$out" \
+                || { echo "quality $q failed, skipped"; rm -f "$out"; touch "work/.failed-$q"; return 0; }
             fi
             S="$(stat -c %s "$out")"
             if [ "$S" -gt 2000000000 ]; then
@@ -290,7 +786,28 @@ jobs:
               S="$(stat -c %s "$out")"
               if [ "$S" -gt 2147483648 ]; then echo "$q still larger than 2GB, skipped"; rm -f "$out"; fi
             fi
-          done
+          
+          }
+          fastsmall() {
+            FC="[0:v:0]split=$NS"; i=0; for q in $SMALL; do FC="$FC[s$i]"; i=$((i+1)); done; FC="$FC"
+            i=0; ARGS=(); for q in $SMALL; do FC="$FC;[s$i]$(sf "$q")[v$i]"; ARGS+=(-map "[v$i]" -map 0:a:0? -sn -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "work/$VID-$q.mp4"); i=$((i+1)); done
+            echo "fast path: one decode for:$SMALL"
+            if ffmpeg -nostdin -loglevel error -y -i "$SRC_ENC" -filter_complex "$FC" "${ARGS[@]}"; then
+              for q in $SMALL; do fast_ok "work/$VID-$q.mp4" || { echo "quality $q mismatch, will re-encode"; rm -f "work/$VID-$q.mp4"; }; done
+            else echo "single-pass failed, falling back to per-quality encode"; for q in $SMALL; do rm -f "work/$VID-$q.mp4"; done; fi
+          }
+          PL=""; FSP=""
+          if [ "$NS" -ge 2 ] && [ "${SEGDONE:-0}" != 1 ]; then
+            fastsmall & FSP=$!
+            for q in $QS; do case " $SMALL " in *" $q "*) ;; *) PL="$PL $q" ;; esac; done
+          else PL="$QS"; fi
+          echo "T_RUNGS_START $(date -u +%H:%M:%S) parallel:$PL small-group:${FSP:+yes}"
+          EP=(); for q in $PL; do encq "$q" & EP+=($!); done
+          for pid in "${EP[@]:-}"; do [ -n "$pid" ] && { wait "$pid" || true; }; done
+          [ -n "$FSP" ] && { wait "$FSP" || true; }
+          # retry sequentially anything that is still missing (only if it did not already fail on its own)
+          for q in $QS; do [ -s "work/$VID-$q.mp4" ] || [ -e "work/.failed-$q" ] || [ "${PAR1080:-0}" = 1 -a "$q" = 1080 ] || encq "$q" || true; done
+          echo "T_RUNGS_DONE $(date -u +%H:%M:%S)"
           if [ "${PAR1080:-0}" = 1 ]; then
             echo "T_WAIT_PART $(date -u +%H:%M:%S)"
             got1080=0; w0=$(date +%s)
@@ -322,8 +839,53 @@ jobs:
           files=( *.mp4 )
           if [ "${#files[@]}" -eq 0 ]; then echo "no files to encrypt"; exit 1; fi
 
-          K="$(openssl rand -hex 32)"
-          echo "::add-mask::$K"
+          # ---- shape A (ADDQ=1): ضيف جودة لإصدار موجود - بنفس المفتاح الرئيسي ----
+          # المفتاح الرئيسي K واحد لكل فيديو، ومفتاح كل ملف بيتشق منه: HMAC(K,"k|<name>").
+          # فالجودة الجديدة لازم تتشفّر بنفس K بتاع الإصدار، وإلا مفيش حاجة هتشتغل.
+          # replaceq: استبدال جودة موجودة. لازم addq=1 وإصدار موجود، وإلا كان هيدخل مسار عمل جديد بمفتاح جديد
+          if [ -n "${REPLACEQ:-}" ] && [ "${ADDQ:-0}" != 1 ]; then echo "replaceq محتاج addq=1 - بنوقف بدل ما نعمل حاجة على مسار تاني"; exit 1; fi
+          if [ -n "${REPLACEQ:-}" ] && ! gh release view "$TAG" >/dev/null 2>&1; then echo "replaceq: مفيش إصدار $TAG نستبدل فيه - بنوقف"; exit 1; fi
+          ADDQ_ON=0
+          if [ "${ADDQ:-0}" = 1 ] && gh release view "$TAG" >/dev/null 2>&1; then
+            ADDQ_ON=1
+            EXIST="$(gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null || true)"
+            REPL=" ${REPLACEQ//,/ } "; REPL="${REPL//  / }"
+            for f in "${files[@]}"; do
+              q="${f%.mp4}"
+              case "$REPL" in
+                *" $q "*) echo "addq: $q مطلوب استبداله (replaceq) - بنشفّره ونرفعه فوق القديم بنفس الاسم"; continue ;;
+              esac
+              if printf '%s\n' "$EXIST" | grep -qx "$q.flk"; then echo "addq: $q.flk موجود بالفعل في $TAG، بنسيبه زي ما هو"; rm -f "$f"; fi
+            done
+            files=( *.mp4 )
+            if [ -n "${REPLACEQ:-}" ]; then
+              for _q in ${REPLACEQ//,/ }; do
+                printf '%s\n' "${files[@]:-}" | grep -qx "$_q.mp4" || { echo "replaceq: $_q مطلوب استبداله لكن مفيش ملف $_q.mp4 اتولد - بنوقف بدل ما نبلّغ نجاح كاذب"; exit 1; }
+              done
+            fi
+            if [ "${#files[@]}" -eq 0 ]; then echo "addq: كل الجودات موجودة بالفعل، مفيش حاجة تتضاف"; pjstatus fetch ok; exit 0; fi
+            echo "addq: بنضيف ${#files[@]} جودة جديدة: ${files[*]}"
+            gh release download "$TAG" -p "$ID.key2" -p "$ID.mirrors.json" -D . --clobber >/dev/null 2>&1 || true
+            if [ ! -s "$ID.key2" ]; then echo "addq: مفيش $ID.key2 في $TAG - مش قادر أرجّع المفتاح الرئيسي، وواقف"; pjstatus fetch failed unknown "مش قادر أضيف جودة من غير المفتاح الأصلي"; exit 1; fi
+            if [ -z "${SEAL_KEY:-}" ]; then echo "addq: SEAL_KEY مش موجود في البيئة، مش قادر أفتح $ID.key2"; exit 1; fi
+            K="$(openssl enc -d -aes-256-cbc -pbkdf2 -pass env:SEAL_KEY -base64 -A -in "$ID.key2" 2>/dev/null | tr -d '\r\n' || true)"
+            if ! printf '%s' "$K" | grep -Eq '^[0-9a-f]{64}$'; then echo "addq: فك $ID.key2 مطلعش مفتاح 32 بايت، وواقف"; exit 1; fi
+            echo "::add-mask::$K"
+            echo "addq: بنستخدم نفس المفتاح الرئيسي بتاع $TAG (اتأكد إنه 32 بايت)"
+          else
+            # عمل منشور أصلًا؟ مفتاحه الرئيسي موجود في vkeys/<id> والتطبيق شايفه. أي إعادة تشغيل
+            # لازم تشفّر بنفس المفتاح، وإلا الملفات الجديدة مش هتتفتح والتشغيل بيتكسر.
+            K=""
+            if [ -n "${FIREBASE_SA:-}" ]; then K="$(node "$GITHUB_WORKSPACE/tools/vkey_read.mjs" "$ID" 2>/dev/null || true)"; fi
+            if printf '%s' "$K" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::add-mask::$K"
+              echo "k: بنستخدم المفتاح المنشور بتاع vkeys/$ID (32 بايت) عشان التشغيل مايتكسرش"
+            else
+              K="$(openssl rand -hex 32)"
+              echo "::add-mask::$K"
+              echo "k: مفتاح جديد (مفيش vkeys/$ID سليم)"
+            fi
+          fi
           hm() { python3 -c 'import hmac,hashlib,sys; print(hmac.new(bytes.fromhex(sys.argv[1]), sys.argv[2].encode(), hashlib.sha256).hexdigest())' "$K" "$1"; }
 
           enc_one() { # encrypt + full verify one file, then drop the plaintext
@@ -337,14 +899,28 @@ jobs:
           epids=(); for f in "${files[@]}"; do enc_one "$f" & epids+=($!); done
           for pid in "${epids[@]}"; do wait "$pid" || { echo "encryption failed"; exit 1; }; done
 
+          if [ "$ADDQ_ON" = 1 ]; then
+            # الإصدار موجود ومفتاحه هو اللي اتشفّر بيه فوق: مانكتبش مفتاح جديد فوق القديم
+            echo "addq: بنسيب $ID.key و $ID.key2 زي ما هما"
+          else
           printf '%s' "$K" | python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' \
             | openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/flk-pub.pem" \
                 -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 \
             | base64 -w0 > "$ID.key"
+          # key2: the same raw key sealed with SEAL_KEY (a repo secret) so publishing needs no Firestore read of secrets/enc
+          if [ -n "${SEAL_KEY:-}" ]; then printf '%s' "$K" | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:SEAL_KEY -base64 -A > "$ID.key2" || rm -f "$ID.key2"; fi
+          fi
 
 
           # ---- مرايا: نفس الملفات المشفرة على أماكن تانية (فشل أي مرآة لا يوقف العملية) ----
-          echo '{}' > "$ID.mirrors.json"
+          # في وضع الإضافة بنبدأ من mirrors.json اللي في الإصدار (مش من {}): كل مفتاح قديم يفضل موجود
+          if [ "$ADDQ_ON" = 1 ]; then
+            if [ ! -s "$ID.mirrors.json" ]; then echo "addq: مفيش $ID.mirrors.json سليم في الإصدار، ومش هخترع واحد"; exit 1; fi
+            cp "$ID.mirrors.json" old-mirrors.json
+            echo "addq: mirrors.json القديم فيه $(jq -r 'keys|length' old-mirrors.json) مفتاح، وبنضيف عليه"
+          else
+            echo '{}' > "$ID.mirrors.json"
+          fi
           for f in ./*.flk; do
             n="$(basename "$f" .flk)"
             urls=()
@@ -379,8 +955,38 @@ jobs:
             fi
           done
 
-            gh release create "$TAG" ./*.flk "./$ID.key" "./$ID.mirrors.json" --title "$VID" --notes "filmko video"
+          # ---- بصمة كل ملف: الحجم و sha256 جوه mirrors.json عشان أي مراجعة بعد كده تتحقق من غير تحميل ----
+          : > meta.jsonl
+          for f in ./*.flk; do
+            n="$(basename "$f" .flk)"
+            jq -nc --arg n "$n" --argjson s "$(stat -c%s "$f")" --arg h "$(sha256sum "$f" | cut -d' ' -f1)" \
+              '{($n):{size:$s,sha256:$h}}' >> meta.jsonl
+          done
+          jq -s 'add // {}' meta.jsonl > meta.json
+          if [ "$ADDQ_ON" = 1 ]; then
+            # بصمات الجودات القديمة تفضل، والجديدة تتضاف جنبها
+            jq --slurpfile m meta.json '.["@meta"] = ((.["@meta"] // {}) * ($m[0] // {}))' "$ID.mirrors.json" > t.json && mv t.json "$ID.mirrors.json"
+          else
+            jq --slurpfile m meta.json '.["@meta"]=($m[0] // {})' "$ID.mirrors.json" > t.json && mv t.json "$ID.mirrors.json"
+          fi
+          echo "mirrors.json meta: $(jq -c '.["@meta"]' "$ID.mirrors.json" | head -c 240)"
+          if [ "$ADDQ_ON" = 1 ]; then
+            # أي مفتاح كان موجود قبل الدمج لازم يفضل موجود: لو ضاع واحد بنرجّع القديم ونقف
+            if ! jq -e --slurpfile o old-mirrors.json '((($o[0] | keys) - keys) | length) == 0' "$ID.mirrors.json" >/dev/null 2>&1; then
+              echo "addq: الدمج ضيّع مفاتيح - رجّعت mirrors.json القديم ووقفت"; cp old-mirrors.json "$ID.mirrors.json"; pjstatus fetch failed unknown "دمج المرايا ضيّع مفاتيح"; exit 1
+            fi
+            echo "addq: mirrors.json بعد الدمج فيه $(jq -r 'keys|length' "$ID.mirrors.json") مفتاح (كان $(jq -r 'keys|length' old-mirrors.json))"
+          fi
+
+            if [ "$ADDQ_ON" = 1 ]; then
+              # الإصدار موجود: بنرفع الجودة الجديدة + mirrors.json المدموج بس، والمفتاح القديم بيفضل زي ما هو
+              gh release upload "$TAG" ./*.flk "./$ID.mirrors.json" --clobber
+              echo "addq: اترفعت $(printf '%s\n' ./*.flk | wc -l) جودة جديدة على $TAG"
+            else
+            gh release create "$TAG" ./*.flk "./$ID.key" $([ -s "$ID.key2" ] && echo "./$ID.key2") "./$ID.mirrors.json" --title "$VID" --notes "filmko video$([ "${DETACH:-0}" = 1 ] || [ "${PRIO:-0}" = 1 ] || [ "${RESUMED:-0}" = 1 ] && echo " prio")"
+            fi
             pjstatus fetch ok
+            gh release delete "det-$VID" --cleanup-tag -y >/dev/null 2>&1 || true
             # لا نستنى جدولة GitHub (ممكن تتأخر لساعة): نشغّل النشر فورًا
             gh workflow run ext_watch.yml -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && echo "publish dispatched" || echo "publish dispatch skipped (cron will pick it up)"
           else
@@ -388,3 +994,24 @@ jobs:
             pjstatus fetch failed unknown "مفتاح التشفير مش متظبط"
             exit 1
           fi
+      - name: commit the park list (dead links; a parked item never blocks the queue)
+        if: always()
+        run: |
+          set -u
+          git add tools/parked.tsv tools/park_attempts.tsv 2>/dev/null || true
+          if git diff --cached --quiet 2>/dev/null; then echo "park list unchanged"; exit 0; fi
+          git -c user.name=filmko-bot -c user.email=bot@filmko.local commit -qm "park: dead links (${VID:-item})" || exit 0
+          for i in 1 2 3; do
+            git pull --rebase -q --autostash >/dev/null 2>&1 || true
+            if git push -q >/dev/null 2>&1; then echo "park list pushed"; exit 0; fi
+            sleep 3
+          done
+          echo "park list push failed (will be re-recorded on the next run)"
+      - name: self-heal (retry on latest main)
+        if: failure()
+        env:
+          SH_INPUTS: ${{ toJSON(github.event.inputs) }}
+        run: |
+          set -u
+          . tools/selfheal.sh
+          selfheal_on_fail fetch.yml
